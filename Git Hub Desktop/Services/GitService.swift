@@ -258,7 +258,7 @@ extension GitService {
     // Add
     @discardableResult
     func addAll(at repo: String) async throws -> GitResult {
-        try await run(["add", "."], at: repo)
+        try await run(["add", "--all"], at: repo)
     }
     
     @discardableResult
@@ -312,7 +312,7 @@ extension GitService {
     
     @discardableResult
     func rebase(branch: String, at repo: String) async throws -> GitResult {
-        try await run(["rebase", branch], at: repo)
+        try await run(["pull", "--rebase", "origin", branch], at: repo)
     }
     // Log
     func log(branch: String? = nil, at repo: String) async throws -> [Commit] {
@@ -431,6 +431,16 @@ extension GitService {
     }
     
     // Diff
+    func getStagedDiff(at repo: String) async throws -> String {
+        let result = try await run([
+            "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color",
+            "--ignore-submodules=none", "--submodule=short", "--stat=100,70,12",
+            "--compact-summary", "--patch", "--unified=1", "--"
+        ], at: repo)
+        guard result.isSuccess else { throw GitError.detailedError(result) }
+        return result.output
+    }
+
     func getDiff(for file: String, isStaged: Bool, at repo: String) async throws -> FileDiff {
         var args = ["diff"]
         if isStaged {
@@ -553,6 +563,12 @@ extension GitService {
         }
     }
     
+    func getCurrentBranch(at repo: String) async throws -> String {
+        let result = try await run(["branch", "--show-current"], at: repo)
+        guard result.isSuccess else { throw GitError.detailedError(result) }
+        return result.output
+    }
+
     func getLocalBranches(at repo: String) async throws -> [String] {
         let result = try await run(["branch", "-l"], at: repo)
         return result.output.split(separator: "\n").map(String.init)
