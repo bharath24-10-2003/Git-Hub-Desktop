@@ -13,7 +13,13 @@ struct ChangesView: View {
     let viewModel: MainViewModel
     let coordinator: AppCoordinator
 
+    private static let commitGradientColors = (0...6).map { step in
+        Color(hue: Double(step % 6) / 6, saturation: 0.8, brightness: 1)
+    }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var commitMessage: String = ""
+    @State private var commitMessageRequest: UUID?
     @State private var selectedFiles = Set<String>()
     @State private var error: String?
     @State private var stashMessage: String?
@@ -61,6 +67,12 @@ struct ChangesView: View {
             await viewModel.loadRepositoryData(for: repo)
             isListFocused = true
         }
+        .task(id: commitMessageRequest) { [commitMessageRequest] in
+            if let commitMessageRequest {
+                await generateCommitMessage(for: commitMessageRequest)
+            }
+        }
+        .onChange(of: repo.id) { commitMessageRequest = nil }
     }
     
     private func handleMove(_ direction: MoveCommandDirection) {
@@ -205,6 +217,19 @@ struct ChangesView: View {
                     .onSubmit {
                         performCommit()
                     }
+                Group {
+                    Button("Generate Commit Message", systemImage: "sparkles") {
+                        error = nil
+                        commitMessageRequest = UUID()
+                    }
+                    .symbolEffect(.bounce.up.byLayer, options: .repeat(.continuous).speed(0.5))
+                    .scaleEffect(commitMessageRequest != nil ? 2 : 1)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("Generate a commit message from staged changes with Apple Intelligence")
+                    .animation(.bouncy(duration: 1.5), value: commitMessageRequest)
+                }
+                .frame(width: 24)
                 SmallProminentButton(title: "Commit") {
                     performCommit()
                 }
@@ -212,15 +237,56 @@ struct ChangesView: View {
             .frame(maxWidth: 500)
             .padding(6)
             .overlay {
-                RoundedRectangle(cornerRadius: 24)
-                    .stroke(lineWidth: 1)
-                    .opacity(0.3)
+                let border = RoundedRectangle(cornerRadius: 24)
+                Group {
+                    if commitMessageRequest != nil {
+                        TimelineView(.animation(paused: reduceMotion)) { context in
+                            let rotationDuration = 1.0
+                            let elapsed = context.date.timeIntervalSinceReferenceDate
+                            let progress = elapsed.truncatingRemainder(dividingBy: rotationDuration) / rotationDuration
+                            border.strokeBorder(
+                                AngularGradient(
+                                    colors: Self.commitGradientColors,
+                                    center: .center,
+                                    angle: .degrees(reduceMotion ? 0 : progress * 360)
+                                ),
+                                lineWidth: 3
+                            )
+                        }
+                    } else {
+                        border.strokeBorder(Color.primary, lineWidth: 1)
+                    }
+                }
+                .opacity(0.3)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
         }
     }
-    
+
+    private func generateCommitMessage(for request: UUID) async {
+        guard !Task.isCancelled, commitMessageRequest == request else { return }
+        let previousMessage = commitMessage
+        defer {
+            if commitMessageRequest == request {
+                commitMessageRequest = nil
+            }
+        }
+        do {
+            let message = try await viewModel.generateCommitMessage(at: repo)
+            try Task.checkCancellation()
+            guard commitMessageRequest == request, viewModel.selectedRepo?.id == repo.id,
+                  commitMessage == previousMessage else { return }
+            commitMessage = message
+        } catch {
+            guard !Task.isCancelled, commitMessageRequest == request, viewModel.selectedRepo?.id == repo.id else { return }
+            self.error = error.localizedDescription
+        }
+    }
+
     private func performCommit() {
         guard !commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        commitMessageRequest = nil
         self.error = nil
         Task {
             do {

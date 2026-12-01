@@ -14,6 +14,7 @@ class MainViewModel {
     
     var service: GitService
     var store: RepoStore
+    private let coreAI = CoreAI()
     var commandLogViewModel = GitCommandLogViewModel()
     var useRichLog: Bool = false
     
@@ -431,6 +432,21 @@ class MainViewModel {
         return result
     }
     
+    func generateCommitMessage(at repo: Repo) async throws -> String {
+        let branch = try await service.getCurrentBranch(at: repo.path)
+        let diff = try await service.getStagedDiff(at: repo.path)
+        try Task.checkCancellation()
+        let message = try await coreAI.generateCommitMessage(from: diff, branch: branch)
+        try Task.checkCancellation()
+
+        let currentDiff = try await service.getStagedDiff(at: repo.path)
+        let currentBranch = try await service.getCurrentBranch(at: repo.path)
+        guard branch == currentBranch, diff == currentDiff else {
+            throw GitError.executionFailed("The branch or staged changes changed. Generate a new commit message.")
+        }
+        return message
+    }
+
     @discardableResult
     func commitChanges(message: String, at repo: Repo) async throws -> GitResult {
         self.loadingMessage = "Committing changes..."
