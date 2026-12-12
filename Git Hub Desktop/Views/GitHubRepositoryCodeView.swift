@@ -1,21 +1,13 @@
 import SwiftUI
 
 struct GitHubRepositoryCodeView: View {
-    let repository: GitHubRepositorySummary
-    let defaultBranch: String?
+    let branches: RepositoryBranchSelection
+    let branch: GitHubRepositoryService.Branch
     let isActive: Bool
 
-    private typealias Branch = GitHubRepositoryService.Branch
     private typealias Directory = GitHubRepositoryService.Directory
     private typealias Entry = Directory.Entry
     private typealias Preview = GitHubRepositoryService.FilePreview
-
-    @State private var branch: Branch?
-    @State private var branchOptions: Result<[Branch], Error>?
-    @State private var defaultBranchAttempt = UUID()
-    @State private var defaultBranchError: String?
-    @State private var checkedDefaultBranch = false
-    @State private var showsBranches = false
 
     @State private var directory: Result<Directory, Error>?
     @State private var directoryAttempt = UUID()
@@ -29,6 +21,7 @@ struct GitHubRepositoryCodeView: View {
     @FocusState private var fileListFocused: Bool
 
     private let service = GitHubRepositoryService()
+    private var repository: GitHubRepositorySummary { branches.repository }
 
     private struct PreviewRequest: Equatable {
         let file: Entry
@@ -66,22 +59,13 @@ struct GitHubRepositoryCodeView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            toolbar
-            Divider()
-            if branch != nil {
-                directoryBrowser
-            } else if let defaultBranchError {
-                unavailable("Couldn’t Load the Default Branch", icon: "exclamationmark.triangle", message: defaultBranchError) {
-                    defaultBranchAttempt = UUID()
-                }
-            } else if checkedDefaultBranch {
-                ContentUnavailableView("No Files on the Default Branch", systemImage: "folder", description: Text("Choose another branch to browse its files."))
-            } else {
-                progress("Loading default branch…")
+            if isActive {
+                toolbar
+                Divider()
             }
+            directoryBrowser
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: defaultBranchAttempt) { await loadDefaultBranch() }
         .task(id: directoryAttempt) { await loadDirectory() }
         .task(id: previewRequest) { [request = previewRequest] in
             guard let request, preview?.request != request else { return }
@@ -93,36 +77,7 @@ struct GitHubRepositoryCodeView: View {
     }
 
     private var toolbar: some View {
-        HStack(spacing: 12) {
-            Button {
-                showsBranches.toggle()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.triangle.branch")
-                    Text(branch?.name ?? defaultBranch ?? "Choose Branch")
-                        .appFont(.callout, design: .monospaced)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: 215)
-                    Image(systemName: "chevron.down").imageScale(.small)
-                }
-            }
-            .buttonStyle(.glass)
-            .controlSize(.large)
-            .fixedSize(horizontal: true, vertical: false)
-            .accessibilityLabel("Branch")
-            .accessibilityValue(branch?.name ?? defaultBranch ?? "None")
-            .help("Switch branch")
-            .popover(isPresented: $showsBranches, arrowEdge: .bottom) {
-                RepositoryBranchPicker(
-                    repository: repository, defaultBranch: defaultBranch,
-                    currentBranch: branch?.name ?? defaultBranch, options: $branchOptions
-                ) { chosen in
-                    showsBranches = false
-                    selectBranch(chosen)
-                }
-            }
-
+        RepositoryBranchToolbar(branches: branches) {
             breadcrumbs
 
             if let url = githubURL() {
@@ -132,9 +87,6 @@ struct GitHubRepositoryCodeView: View {
                     .help("Open folder on GitHub")
             }
         }
-        .padding(.vertical, 10)
-        .padding(.horizontal, 16)
-        .background(Color.primary.opacity(0.035))
     }
 
     private var breadcrumbs: some View {
@@ -234,8 +186,9 @@ struct GitHubRepositoryCodeView: View {
                 }
                 .listStyle(.inset)
                 .accessibilityLabel("Repository Files")
+                .accessibilityHidden(!isActive)
                 .focused($fileListFocused)
-                .task(id: isActive) { if isActive, !showsBranches { fileListFocused = true } }
+                .task(id: isActive) { if isActive { fileListFocused = true } }
                 .onChange(of: scrollTarget, initial: true) {
                     guard let scrollTarget else { return }
                     proxy.scrollTo(scrollTarget)
@@ -409,7 +362,6 @@ struct GitHubRepositoryCodeView: View {
     }
 
     private func githubURL(for item: TreeItem? = nil) -> URL? {
-        guard let branch else { return nil }
         let kind = item?.entry.isFolder == false && item?.entry.isSubmodule == false ? "blob" : "tree"
         let currentFolder = selection?.entry.isFolder == true ? selection?.components : selection?.ancestors
         let path = [kind, branch.commit.sha] + (item?.components ?? currentFolder ?? [])
@@ -478,14 +430,6 @@ struct GitHubRepositoryCodeView: View {
         return .handled
     }
 
-    private func selectBranch(_ chosen: Branch) {
-        guard chosen != branch else { return }
-        branch = chosen
-        expandedFolders = []
-        folderContents = [:]
-        reloadDirectory()
-    }
-
     private func reloadDirectory() {
         directory = nil
         selection = nil
@@ -495,25 +439,10 @@ struct GitHubRepositoryCodeView: View {
         directoryAttempt = UUID()
     }
 
-    private func loadDefaultBranch() async {
-        guard branch == nil else { return }
-        defaultBranchError = nil
-        defer { if !Task.isCancelled { checkedDefaultBranch = true } }
-        guard let defaultBranch, !defaultBranch.isEmpty else { return }
-        do {
-            let resolved = try await service.branch(named: defaultBranch, in: repository)
-            guard !Task.isCancelled, branch == nil, let resolved else { return }
-            selectBranch(resolved)
-        } catch {
-            if !Task.isCancelled { defaultBranchError = error.localizedDescription }
-        }
-    }
-
     private func loadDirectory() async {
-        guard let sha = branch?.commit.sha else { return }
         let attempt = directoryAttempt
         do {
-            let loaded = try await service.directory(at: sha, in: repository)
+            let loaded = try await service.directory(at: branch.commit.sha, in: repository)
             if !Task.isCancelled, attempt == directoryAttempt { directory = .success(loaded) }
         } catch {
             if !Task.isCancelled, attempt == directoryAttempt { directory = .failure(error) }
@@ -540,78 +469,6 @@ struct GitHubRepositoryCodeView: View {
             if !Task.isCancelled, request == previewRequest { preview = (request, .success(loaded)) }
         } catch {
             if !Task.isCancelled, request == previewRequest { preview = (request, .failure(error)) }
-        }
-    }
-}
-
-private struct RepositoryBranchPicker: View {
-    typealias Branch = GitHubRepositoryService.Branch
-
-    let repository: GitHubRepositorySummary
-    let defaultBranch: String?
-    let currentBranch: String?
-    @Binding var options: Result<[Branch], Error>?
-    let choose: (Branch) -> Void
-
-    @State private var search = ""
-    @State private var attempt = UUID()
-
-    private var matches: [Branch] {
-        let branches = (try? options?.get()) ?? []
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.isEmpty ? branches : branches.filter { $0.name.localizedStandardContains(query) }
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            CustomTextField(url: $search, imageName: "magnifyingglass", placeholder: "Search branches", autofocus: true)
-                .padding(10)
-                .onSubmit { if let first = matches.first { choose(first) } }
-            switch options {
-            case nil:
-                ProgressView("Loading branches…").controlSize(.small).frame(maxHeight: .infinity)
-            case .failure(let error):
-                ContentUnavailableView {
-                    Label("Couldn’t Load Branches", systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text(error.localizedDescription)
-                } actions: {
-                    Button("Try Again") {
-                        options = nil
-                        attempt = UUID()
-                    }
-                }
-            case .success(let branches) where branches.isEmpty:
-                ContentUnavailableView("No Branches", systemImage: "arrow.triangle.branch")
-            case .success where matches.isEmpty:
-                ContentUnavailableView("No Matching Branches", systemImage: "magnifyingglass")
-            case .success:
-                List(matches) { branch in
-                    Button { choose(branch) } label: {
-                        HStack {
-                            Text(branch.name).appFont(.callout, design: .monospaced).lineLimit(1).truncationMode(.middle)
-                            Spacer(minLength: 4)
-                            if branch.name == defaultBranch { Text("Default").appFont(.caption).foregroundStyle(.secondary) }
-                            if branch.name == currentBranch { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(branch.name)
-                }
-                .listStyle(.inset)
-                .accessibilityLabel("Branches")
-            }
-        }
-        .frame(width: 365, height: 300)
-        .task(id: attempt) {
-            guard options == nil else { return }
-            do {
-                let branches = try await GitHubRepositoryService().branches(for: repository)
-                if !Task.isCancelled { options = .success(branches) }
-            } catch {
-                if !Task.isCancelled { options = .failure(error) }
-            }
         }
     }
 }

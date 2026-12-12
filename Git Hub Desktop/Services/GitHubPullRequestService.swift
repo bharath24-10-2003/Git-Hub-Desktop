@@ -38,12 +38,12 @@ struct GitHubPullRequestService {
         return Array(Set(branches.map(\.name))).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
-    func commitDetails(_ oid: String) async throws -> GitHubPullRequestCommitDetails {
-        let pages: [GitHubPullRequestCommitDetails] = try await pagedResponse("commits/\(oid)")
+    func commitDetails(_ oid: String) async throws -> GitHubCommitDetails {
+        let pages: [GitHubCommitDetails] = try await pagedResponse("commits/\(oid)")
         guard let first = pages.first else {
             throw GitHubPullRequestError.message("GitHub did not return commit details.")
         }
-        return GitHubPullRequestCommitDetails(
+        return GitHubCommitDetails(
             commit: first.commit,
             stats: first.stats,
             files: pages.flatMap { $0.files ?? [] }

@@ -125,13 +125,54 @@ nonisolated struct GitHubRepositoryService: Sendable {
         }
     }
 
-    struct Branch: Decodable, Identifiable, Equatable, Sendable {
-        struct Commit: Decodable, Equatable, Sendable { let sha: String }
+    struct Branch: Decodable, Identifiable, Hashable, Sendable {
+        struct Commit: Decodable, Hashable, Sendable { let sha: String }
 
         let name: String
         let commit: Commit
 
         var id: String { name }
+    }
+
+    struct CommitSummary: Decodable, Identifiable, Sendable {
+        struct Metadata: Decodable, Sendable {
+            struct Person: Decodable, Sendable {
+                let name: String?
+                let date: Date?
+            }
+
+            let message: String
+            let author: Person?
+            let committer: Person?
+        }
+
+        struct Account: Decodable, Sendable { let login: String }
+
+        let sha: String
+        let webURL: URL
+        let commit: Metadata
+        let author: Account?
+
+        var id: String { sha }
+        var shortSHA: String { String(sha.prefix(7)) }
+        var title: String {
+            let headline = commit.message.split(maxSplits: 1, whereSeparator: \.isNewline).first
+            return headline.map { String($0) } ?? "Untitled commit"
+        }
+        var authorName: String? { commit.author?.name ?? author?.login }
+        var date: Date? { commit.committer?.date ?? commit.author?.date }
+
+        private enum CodingKeys: String, CodingKey {
+            case sha, commit, author
+            case webURL = "html_url"
+        }
+    }
+
+    struct CommitPage: Sendable {
+        static let pageSize = 40
+
+        let commits: [CommitSummary]
+        let nextPage: Int?
     }
 
     struct Directory: Decodable, Sendable {
@@ -267,6 +308,21 @@ nonisolated struct GitHubRepositoryService: Sendable {
         } catch GitHubRepositoryError.notFound {
             return nil
         }
+    }
+
+    func commits(at sha: String, in repository: GitHubRepositorySummary, page: Int) async throws -> CommitPage {
+        let commits: [CommitSummary] = try await get("repos/\(repository.fullName)/commits", arguments: [
+            "-f", "sha=\(sha)", "-F", "per_page=\(CommitPage.pageSize)", "-F", "page=\(page)"
+        ])
+        return CommitPage(commits: commits, nextPage: commits.count == CommitPage.pageSize ? page + 1 : nil)
+    }
+
+    func commitDetails(_ sha: String, in repository: GitHubRepositorySummary) async throws -> GitHubCommitDetails {
+        let pages: [GitHubCommitDetails] = try await get(
+            "repos/\(repository.fullName)/commits/\(sha)?per_page=100", arguments: ["--paginate", "--slurp"]
+        )
+        guard let first = pages.first else { throw GitHubRepositoryError.requestFailed("GitHub did not return commit details.") }
+        return GitHubCommitDetails(commit: first.commit, stats: first.stats, files: pages.flatMap { $0.files ?? [] })
     }
 
     func directory(at sha: String, in repository: GitHubRepositorySummary) async throws -> Directory {

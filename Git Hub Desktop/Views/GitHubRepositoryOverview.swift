@@ -5,6 +5,7 @@ struct GitHubRepositoryOverview: View {
     let coordinator: AppCoordinator
 
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var details: Resource<GitHubRepositoryService.Details> = .loading
     @State private var readme: Resource<GitHubRepositoryService.Readme?> = .loading
@@ -13,7 +14,7 @@ struct GitHubRepositoryOverview: View {
     @State private var readmeAttempt = UUID()
     @State private var releaseAttempt = UUID()
     @State private var tab: Tab = .overview
-    @State private var hasOpenedCode = false
+    @State private var openedBranchTabs: Set<Tab> = []
 
     @State private var localRepository: Repo?
     @State private var checkingLocalRepository = true
@@ -24,6 +25,7 @@ struct GitHubRepositoryOverview: View {
     private enum Tab: String, CaseIterable {
         case overview = "Overview"
         case code = "Code"
+        case history = "History"
     }
 
     private enum Resource<Value> {
@@ -41,45 +43,74 @@ struct GitHubRepositoryOverview: View {
     }
 
     private var summary: GitHubRepositorySummary { details.value?.summary ?? repository }
+    private var showsOverviewHeader: Bool { tab == .overview }
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 12) {
-                header
-                Picker("Repository Tab", selection: $tab) {
-                    ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .workspaceTabPickerStyle()
-                .labelsHidden()
-            }
-            .padding(20)
-            .fixedSize(horizontal: false, vertical: true)
+            repositoryHeader
 
             Divider()
 
-            ZStack {
+            ZStack(alignment: .topLeading) {
                 overviewTab
                     .opacity(tab == .overview ? 1 : 0)
                     .allowsHitTesting(tab == .overview)
                     .accessibilityHidden(tab != .overview)
-                if hasOpenedCode || tab == .code {
-                    codeTab
-                        .opacity(tab == .code ? 1 : 0)
-                        .allowsHitTesting(tab == .code)
-                        .accessibilityHidden(tab != .code)
+                if !openedBranchTabs.isEmpty || tab != .overview {
+                    branchTabs
+                        .opacity(tab == .overview ? 0 : 1)
+                        .allowsHitTesting(tab != .overview)
+                        .accessibilityHidden(tab == .overview)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: showsOverviewHeader)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(nsColor: .windowBackgroundColor))
         .buttonBorderShape(.capsule)
-        .onChange(of: tab) { if tab == .code { hasOpenedCode = true } }
+        .onChange(of: tab) { if tab != .overview { openedBranchTabs.insert(tab) } }
         .task(id: detailsAttempt) { await load($details) { try await service.details(for: repository) } }
         .task(id: readmeAttempt) { await load($readme) { try await service.readme(for: repository) } }
         .task(id: releaseAttempt) { await load($release) { try await service.latestRelease(for: repository) } }
         .task(id: CheckoutLookup(paths: coordinator.viewModel.store.repos.map(\.path), fullName: summary.fullName)) {
             await resolveCheckout()
         }
+    }
+
+    private var tabPicker: some View {
+        Picker("Repository Tab", selection: $tab) {
+            ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        .workspaceTabPickerStyle()
+        .labelsHidden()
+    }
+
+    private var repositoryHeader: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if showsOverviewHeader {
+                header
+                    .padding([.top, .horizontal], 20)
+                    .padding(.bottom, 4)
+                    .transition(.opacity)
+            }
+
+            HStack(spacing: 12) {
+                tabPicker.fixedSize()
+                Spacer(minLength: 0)
+                if !showsOverviewHeader {
+                    ViewThatFits(in: .horizontal) {
+                        actions(controlSize: .regular).fixedSize()
+                        actions(controlSize: .regular).labelStyle(.iconOnly).fixedSize()
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .padding(.horizontal, showsOverviewHeader ? 20 : 16)
+            .padding(.top, 8)
+            .padding(.bottom, showsOverviewHeader ? 20 : 8)
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var overviewTab: some View {
@@ -103,15 +134,83 @@ struct GitHubRepositoryOverview: View {
     }
 
     @ViewBuilder
-    private var codeTab: some View {
+    private var branchTabs: some View {
         switch details {
         case .loading:
             ProgressView("Loading repository details…")
         case .loaded(let details):
-            GitHubRepositoryCodeView(repository: details.summary, defaultBranch: details.defaultBranch, isActive: tab == .code)
+            BranchTabs(details: details, tab: tab, opened: openedBranchTabs.union([tab]))
         case .failed(let message):
             retryMessage(message) { detailsAttempt = UUID() }
                 .padding(20)
+        }
+    }
+
+    private struct BranchTabs: View {
+        let tab: Tab
+        let opened: Set<Tab>
+
+        @State private var branches: RepositoryBranchSelection
+        @State private var branchAttempt = UUID()
+
+        init(details: GitHubRepositoryService.Details, tab: Tab, opened: Set<Tab>) {
+            self.tab = tab
+            self.opened = opened
+            _branches = State(initialValue: RepositoryBranchSelection(repository: details.summary, defaultBranch: details.defaultBranch))
+        }
+
+        var body: some View {
+            Group {
+                if let branch = branches.selected {
+                    ZStack(alignment: .topLeading) {
+                        if opened.contains(.code) {
+                            GitHubRepositoryCodeView(branches: branches, branch: branch, isActive: tab == .code)
+                                .opacity(tab == .code ? 1 : 0)
+                                .allowsHitTesting(tab == .code)
+                                .accessibilityElement(children: .contain)
+                                .accessibilityHidden(tab != .code)
+                        }
+                        if opened.contains(.history) {
+                            GitHubRepositoryHistoryView(branches: branches, branch: branch, isActive: tab == .history)
+                                .opacity(tab == .history ? 1 : 0)
+                                .allowsHitTesting(tab == .history)
+                                .accessibilityElement(children: .contain)
+                                .accessibilityHidden(tab != .history)
+                        }
+                    }
+                    .id(branch)
+                } else if tab != .overview {
+                    branchStatus
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .task(id: branchAttempt) { await branches.loadDefaultBranch() }
+        }
+
+        private var branchStatus: some View {
+            VStack(spacing: 0) {
+                RepositoryBranchToolbar(branches: branches) { Spacer() }
+                Divider()
+                if let error = branches.defaultBranchError {
+                    ContentUnavailableView {
+                        Label("Couldn’t Load the Default Branch", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(error).textSelection(.enabled)
+                    } actions: {
+                        Button("Try Again") { branchAttempt = UUID() }
+                    }
+                } else if branches.checkedDefaultBranch {
+                    ContentUnavailableView(
+                        "No Commits on the Default Branch", systemImage: "arrow.triangle.branch",
+                        description: Text("Choose another branch to browse its files and commits.")
+                    )
+                } else {
+                    ProgressView("Loading default branch…")
+                        .controlSize(.small)
+                        .padding(16)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+            }
         }
     }
 
@@ -121,11 +220,11 @@ struct GitHubRepositoryOverview: View {
                 HStack(alignment: .top, spacing: 16) {
                     title.fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 0)
-                    actions.fixedSize()
+                    actions().fixedSize()
                 }
                 VStack(alignment: .leading, spacing: 12) {
                     title
-                    actions
+                    actions()
                 }
             }
             if let description = summary.summary, !description.isEmpty {
@@ -158,12 +257,13 @@ struct GitHubRepositoryOverview: View {
         }
     }
 
-    private var actions: some View {
+    private func actions(controlSize: ControlSize = .large) -> some View {
         HStack(spacing: 8) {
             Link(destination: summary.webURL) {
                 Label("Open on GitHub", systemImage: "arrow.up.right")
             }
             .buttonStyle(.bordered)
+            .help("Open on GitHub")
             if checkingLocalRepository {
                 ProgressView().controlSize(.small).accessibilityLabel("Checking local checkouts")
             } else if let localRepository {
@@ -172,14 +272,16 @@ struct GitHubRepositoryOverview: View {
                     coordinator.viewModel.activeSection = .changes
                 }
                 .buttonStyle(.borderedProminent)
+                .help("Open Local Repository")
             } else {
                 Button("Clone Repository", systemImage: "arrow.down.to.line") {
                     coordinator.presentClone(initialURL: cloneURL)
                 }
                 .buttonStyle(.borderedProminent)
+                .help("Clone Repository")
             }
         }
-        .controlSize(.large)
+        .controlSize(controlSize)
     }
 
     private var cloneURL: String {

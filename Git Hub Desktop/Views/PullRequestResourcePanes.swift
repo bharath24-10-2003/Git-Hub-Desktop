@@ -1,6 +1,6 @@
 import SwiftUI
 
-private struct PullRequestResource<Value, Content: View>: View {
+struct GitHubResource<Value, Content: View>: View {
     let revision: UUID
     let loadingLabel: String
     let load: () async throws -> Value
@@ -59,7 +59,7 @@ struct PullRequestCommitsPane: View {
             commitDetail(selectedCommit)
                 .id(selectedCommit.oid)
         } else {
-            PullRequestResource(revision: reloadID, loadingLabel: "Commits", load: { try await service.commits(number: pr.number) }) { commits in
+            GitHubResource(revision: reloadID, loadingLabel: "Commits", load: { try await service.commits(number: pr.number) }) { commits in
                 if commits.isEmpty {
                     ContentUnavailableView("No Commits", systemImage: "point.3.connected.trianglepath.dotted")
                 } else {
@@ -122,16 +122,16 @@ struct PullRequestCommitsPane: View {
             .padding(12)
             PullRequestSectionRule()
 
-            PullRequestResource(revision: reloadID, loadingLabel: "Commit", load: { try await service.commitDetails(commit.oid) }) { details in
-                PullRequestCommitContents(details: details)
+            GitHubResource(revision: reloadID, loadingLabel: "Commit", load: { try await service.commitDetails(commit.oid) }) { details in
+                GitHubCommitContents(details: details)
             }
         }
     }
 }
 
-private struct PullRequestCommitContents: View {
-    let details: GitHubPullRequestCommitDetails
-    @State private var file: String?
+struct GitHubCommitContents: View {
+    let details: GitHubCommitDetails
+    @State private var showsMessage = false
 
     private var messageBody: String {
         details.commit.message.split(separator: "\n", maxSplits: 1).dropFirst().first
@@ -141,7 +141,7 @@ private struct PullRequestCommitContents: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !messageBody.isEmpty {
-                DisclosureGroup("Commit Message") {
+                DisclosureGroup("Commit Message", isExpanded: $showsMessage) {
                     ScrollView {
                         Text(details.commit.message)
                             .font(.system(.body, design: .monospaced))
@@ -155,16 +155,33 @@ private struct PullRequestCommitContents: View {
                 PullRequestSectionRule()
             }
 
-            if let files = details.files, !files.isEmpty {
+            GitHubCommitFiles(details: details)
+        }
+    }
+}
+
+struct GitHubCommitFiles: View {
+    let details: GitHubCommitDetails
+    @State private var file: String?
+
+    var body: some View {
+        if let files = details.files, !files.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                if files.count >= GitHubCommitDetails.fileLimit {
+                    Label("GitHub returns up to \(GitHubCommitDetails.fileLimit.formatted()) changed files per commit.", systemImage: "info.circle")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .padding(10)
+                }
                 PullRequestFileBrowser(
                     files: files, total: files.count,
                     additions: details.stats?.additions ?? files.reduce(0) { $0 + $1.additions },
                     deletions: details.stats?.deletions ?? files.reduce(0) { $0 + $1.deletions },
                     selectedFile: $file
                 )
-            } else {
-                ContentUnavailableView("No Changed Files", systemImage: "doc")
             }
+        } else {
+            ContentUnavailableView("No Changed Files", systemImage: "doc")
         }
     }
 }
@@ -175,7 +192,7 @@ struct PullRequestChecksPane: View {
     let reloadID: UUID
 
     var body: some View {
-        PullRequestResource(revision: reloadID, loadingLabel: "Checks", load: {
+        GitHubResource(revision: reloadID, loadingLabel: "Checks", load: {
             try await service.checks(number: pr.number, head: pr.headRefOid)
         }) { checks in
             if checks.isEmpty {
@@ -273,7 +290,7 @@ struct PullRequestFilesPane: View {
     let addComment: (String, Int, String) -> Void
 
     var body: some View {
-        PullRequestResource(revision: reloadID, loadingLabel: "Files", load: { try await service.files(for: pr) }) { files in
+        GitHubResource(revision: reloadID, loadingLabel: "Files", load: { try await service.files(for: pr) }) { files in
             Group {
                 if files.isEmpty {
                     ContentUnavailableView("No File Changes", systemImage: "doc")
@@ -334,14 +351,15 @@ private struct PullRequestFileBrowser: View {
             let file = files.first { $0.filename == selectedFile }
             if geometry.size.width >= 720 {
                 HSplitView {
-                    fileList.frame(minWidth: 190, idealWidth: 235, maxWidth: 310)
+                    fileList.frame(minWidth: 190, idealWidth: 235, maxWidth: 310, maxHeight: .infinity)
                     if let file {
-                        fileDetail(file, compact: false).frame(minWidth: 340)
+                        fileDetail(file, compact: false).frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         ContentUnavailableView("Select a Changed File", systemImage: "doc")
                             .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
+                .frame(width: geometry.size.width, height: geometry.size.height)
             } else if let file {
                 fileDetail(file, compact: true)
                     .focusable(interactions: .edit)

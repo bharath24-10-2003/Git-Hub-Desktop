@@ -172,13 +172,15 @@ struct GitHubPullRequestCommit: Identifiable {
     }
 }
 
-struct GitHubPullRequestCommitDetails: Decodable {
+nonisolated struct GitHubCommitDetails: Decodable, Sendable {
+    static let fileLimit = 3_000
+
     let commit: Message
     let stats: Statistics?
     let files: [GitHubPullRequestFile]?
 
-    struct Message: Decodable { let message: String }
-    struct Statistics: Decodable {
+    struct Message: Decodable, Sendable { let message: String }
+    struct Statistics: Decodable, Sendable {
         let additions: Int
         let deletions: Int
     }
@@ -211,7 +213,7 @@ struct GitHubPullRequestActivity: Decodable, Identifiable {
     }
 }
 
-struct GitHubPullRequestFile: Decodable, Identifiable {
+nonisolated struct GitHubPullRequestFile: Decodable, Identifiable, Sendable {
     let filename: String
     let previousFilename: String?
     let additions: Int
