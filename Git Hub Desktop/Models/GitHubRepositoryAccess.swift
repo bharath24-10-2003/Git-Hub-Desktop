@@ -63,7 +63,7 @@ extension GitHubRepositoryService {
         }
     }
 
-    nonisolated struct Invitee: Decodable, Sendable {
+    nonisolated struct Invitee: Decodable, Identifiable, Sendable {
         let id: Int64
         let login: String
         let name: String?

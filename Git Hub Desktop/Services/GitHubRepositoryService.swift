@@ -325,6 +325,16 @@ nonisolated struct GitHubRepositoryService: Sendable {
             .sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
     }
 
+    func searchInvitees(login: String) async throws -> [Invitee] {
+        struct Results: Decodable { let items: [Invitee] }
+
+        guard login.count >= 2, Invitee.isValidLogin(login) else { return [] }
+        let results: Results = try await get("search/users", arguments: [
+            "-f", "q=\(login) in:login type:user", "-F", "per_page=16"
+        ])
+        return results.items.filter { $0.type == "User" }
+    }
+
     func findInvitee(login: String) async throws -> Invitee {
         guard Invitee.isValidLogin(login) else {
             throw GitHubRepositoryError.requestFailed("Enter a valid GitHub username.")

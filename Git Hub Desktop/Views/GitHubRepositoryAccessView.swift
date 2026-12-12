@@ -23,6 +23,11 @@ struct GitHubRepositoryAccessView: View {
 
     private var repository: GitHubRepositorySummary { details.summary }
     private var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var unavailableInviteeIDs: Set<Int64> {
+        let collaboratorIDs = (try? collaborators?.get())?.map(\.id) ?? []
+        let inviteeIDs = (try? invitations?.get())?.compactMap { $0.invitee?.id } ?? []
+        return Set(collaboratorIDs + inviteeIDs)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -102,7 +107,10 @@ struct GitHubRepositoryAccessView: View {
         .task(id: refreshID) { await load($invitations) { try await service.pendingInvitations(for: repository) } }
         .sheet(isPresented: $showingInvitation) {
             if let ownerKind = details.ownerKind {
-                RepositoryInvitationForm(repository: repository, ownerKind: ownerKind, service: service, isSaving: $isSaving) { invited, pending in
+                RepositoryInvitationForm(
+                    repository: repository, ownerKind: ownerKind, service: service,
+                    unavailableInviteeIDs: unavailableInviteeIDs, isSaving: $isSaving
+                ) { invited, pending in
                     notice = pending ? "Invitation sent to @\(invited)." : "@\(invited) has been added as a collaborator."
                     section = pending ? .invitations : .collaborators
                     query = ""
@@ -207,9 +215,15 @@ private struct RepositoryInvitationForm: View {
         let role: Role
     }
 
+    private struct Lookup {
+        let query: String
+        let result: Result<[Invitee], Error>
+    }
+
     let repository: GitHubRepositorySummary
     let ownerKind: GitHubRepositoryService.OwnerKind
     let service: GitHubRepositoryService
+    let unavailableInviteeIDs: Set<Int64>
     @Binding var isSaving: Bool
     let onInvited: (String, Bool) -> Void
 
@@ -219,10 +233,25 @@ private struct RepositoryInvitationForm: View {
     @State private var reviewing = false
     @State private var review: Review?
     @State private var error: Error?
+    @State private var selectedInvitee: Invitee?
+    @State private var lookup: Lookup?
+    @State private var highlightedInviteeID: Invitee.ID?
 
     private var login: String {
         let value = username.trimmingCharacters(in: .whitespacesAndNewlines)
         return value.hasPrefix("@") ? String(value.dropFirst()) : value
+    }
+
+    private var suggestionQuery: String? {
+        guard !reviewing, !isSaving, review == nil, login.count >= 2, Invitee.isValidLogin(login),
+              selectedInvitee?.login.caseInsensitiveCompare(login) != .orderedSame else { return nil }
+        return login.lowercased()
+    }
+
+    private var visibleSuggestions: [Invitee] {
+        guard let lookup, lookup.query == suggestionQuery,
+              case .success(let matches) = lookup.result else { return [] }
+        return Array(matches.lazy.filter { !unavailableInviteeIDs.contains($0.id) }.prefix(6))
     }
 
     var body: some View {
@@ -236,6 +265,17 @@ private struct RepositoryInvitationForm: View {
                 Text("GitHub Username").appFont(.callout, weight: .semibold)
                 CustomTextField(url: $username, imageName: "at", placeholder: "username", autofocus: true)
                     .accessibilityLabel("GitHub Username")
+                    .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                        moveHighlight(by: press.key == .upArrow ? -1 : 1)
+                    }
+                    .onSubmit {
+                        if let highlighted = visibleSuggestions.first(where: { $0.id == highlightedInviteeID }) {
+                            select(highlighted)
+                        } else {
+                            Task { await reviewInvitation() }
+                        }
+                    }
+                suggestions
 
                 if ownerKind == .organization {
                     Picker("Role", selection: $role) {
@@ -274,6 +314,12 @@ private struct RepositoryInvitationForm: View {
         .frame(width: 480)
         .buttonBorderShape(.capsule)
         .interactiveDismissDisabled(reviewing || isSaving)
+        .onChange(of: login) {
+            highlightedInviteeID = nil
+            if selectedInvitee?.login.caseInsensitiveCompare(login) != .orderedSame { selectedInvitee = nil }
+            error = nil
+        }
+        .task(id: suggestionQuery) { [query = suggestionQuery] in await loadSuggestions(for: query) }
         .alert("Grant Repository Access?", isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } }), presenting: review) { review in
             Button("Cancel", role: .cancel) {}
             Button("Confirm Access") { Task { await sendInvitation(review) } }
@@ -288,6 +334,83 @@ private struct RepositoryInvitationForm: View {
         }
     }
 
+    @ViewBuilder
+    private var suggestions: some View {
+        if let query = suggestionQuery {
+            if let lookup, lookup.query == query {
+                switch lookup.result {
+                case .failure:
+                    Text("Couldn’t load suggestions. You can enter the full GitHub username.")
+                        .appFont(.caption)
+                        .foregroundStyle(.secondary)
+                case .success:
+                    let matches = visibleSuggestions
+                    if matches.isEmpty {
+                        Text("No matching accounts to invite.")
+                            .appFont(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(matches) { invitee in
+                                Button { select(invitee) } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "person.crop.circle").foregroundStyle(.secondary)
+                                            .accessibilityHidden(true)
+                                        Text("@\(invitee.login)")
+                                            .appFont(.callout, weight: .medium, design: .monospaced)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(invitee.id == highlightedInviteeID ? Color.accentColor.opacity(0.20) : .clear)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                if invitee.id != matches.last?.id { Divider() }
+                            }
+                        }
+                        .background(.primary.opacity(0.05))
+                        .clipShape(.rect(cornerRadius: 8))
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("GitHub username suggestions")
+                    }
+                }
+            } else {
+                ProgressView("Searching GitHub users…").controlSize(.small)
+            }
+        }
+    }
+
+    private func moveHighlight(by offset: Int) -> KeyPress.Result {
+        let matches = visibleSuggestions
+        guard !matches.isEmpty else { return .ignored }
+        let current = matches.firstIndex { $0.id == highlightedInviteeID }
+        let next = current.map { max(0, min(matches.count - 1, $0 + offset)) } ?? (offset > 0 ? 0 : matches.count - 1)
+        highlightedInviteeID = matches[next].id
+        return .handled
+    }
+
+    private func select(_ invitee: Invitee) {
+        selectedInvitee = invitee
+        username = invitee.login
+        highlightedInviteeID = nil
+    }
+
+    private func loadSuggestions(for query: String?) async {
+        guard let query else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(300))
+            let matches = try await service.searchInvitees(login: query)
+            guard !Task.isCancelled, query == suggestionQuery else { return }
+            lookup = Lookup(query: query, result: .success(matches))
+        } catch {
+            guard !Task.isCancelled, query == suggestionQuery else { return }
+            lookup = Lookup(query: query, result: .failure(error))
+        }
+    }
+
     private func reviewInvitation() async {
         guard Invitee.isValidLogin(login), !reviewing, !isSaving else { return }
         reviewing = true
@@ -295,6 +418,10 @@ private struct RepositoryInvitationForm: View {
         defer { reviewing = false }
         do {
             let invitee = try await service.findInvitee(login: login)
+            guard selectedInvitee == nil || selectedInvitee?.id == invitee.id else {
+                selectedInvitee = nil
+                throw GitHubRepositoryError.requestFailed("The account changed on GitHub. Choose the username again.")
+            }
             review = Review(invitee: invitee, role: ownerKind == .personal ? .write : role)
         } catch {
             self.error = error
