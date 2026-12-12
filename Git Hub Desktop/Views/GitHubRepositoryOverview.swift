@@ -3,11 +3,12 @@ import SwiftUI
 struct GitHubRepositoryOverview: View {
     let repository: GitHubRepositorySummary
     let coordinator: AppCoordinator
+    let onOpenSettings: (GitHubRepositoryService.Details) -> Void
 
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var details: Resource<GitHubRepositoryService.Details> = .loading
+    @State private var details: Resource<GitHubRepositoryService.Details>
     @State private var readme: Resource<GitHubRepositoryService.Readme?> = .loading
     @State private var release: Resource<GitHubRepositoryService.Release?> = .loading
     @State private var detailsAttempt = UUID()
@@ -21,6 +22,18 @@ struct GitHubRepositoryOverview: View {
     @State private var prefersSSH = false
 
     private let service = GitHubRepositoryService()
+
+    init(
+        repository: GitHubRepositorySummary,
+        coordinator: AppCoordinator,
+        initialDetails: GitHubRepositoryService.Details? = nil,
+        onOpenSettings: @escaping (GitHubRepositoryService.Details) -> Void
+    ) {
+        self.repository = repository
+        self.coordinator = coordinator
+        self.onOpenSettings = onOpenSettings
+        _details = State(initialValue: initialDetails.map(Resource.loaded) ?? .loading)
+    }
 
     private enum Tab: String, CaseIterable {
         case overview = "Overview"
@@ -70,7 +83,9 @@ struct GitHubRepositoryOverview: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .buttonBorderShape(.capsule)
         .onChange(of: tab) { if tab != .overview { openedBranchTabs.insert(tab) } }
-        .task(id: detailsAttempt) { await load($details) { try await service.details(for: repository) } }
+        .task(id: detailsAttempt) {
+            if details.value == nil { await load($details) { try await service.details(for: repository) } }
+        }
         .task(id: readmeAttempt) { await load($readme) { try await service.readme(for: repository) } }
         .task(id: releaseAttempt) { await load($release) { try await service.latestRelease(for: repository) } }
         .task(id: CheckoutLookup(paths: coordinator.viewModel.store.repos.map(\.path), fullName: summary.fullName)) {
@@ -259,6 +274,12 @@ struct GitHubRepositoryOverview: View {
 
     private func actions(controlSize: ControlSize = .large) -> some View {
         HStack(spacing: 8) {
+            if showsOverviewHeader, let details = details.value, details.canEditGeneralSettings {
+                Button("Settings", systemImage: "gearshape") { onOpenSettings(details) }
+                    .buttonStyle(.bordered)
+                    .help("Repository Settings")
+                    .accessibilityLabel("Repository Settings")
+            }
             Link(destination: summary.webURL) {
                 Label("Open on GitHub", systemImage: "arrow.up.right")
             }

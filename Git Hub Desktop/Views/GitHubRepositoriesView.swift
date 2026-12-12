@@ -8,6 +8,20 @@ struct GitHubRepositoriesView: View {
         case search = "Search GitHub"
     }
 
+    private enum Page {
+        case create
+        case overview(GitHubRepositorySummary, details: GitHubRepositoryService.Details? = nil)
+        case settings(GitHubRepositoryService.Details)
+
+        var title: String {
+            switch self {
+            case .create: "New Repository"
+            case .overview(let repository, _): repository.name
+            case .settings: "Repository Settings"
+            }
+        }
+    }
+
     private struct SearchRequest: Equatable {
         let id = UUID()
         let query: String
@@ -26,7 +40,9 @@ struct GitHubRepositoriesView: View {
 
     @State private var scope: Scope = .library
     @State private var selection: Int64?
-    @State private var inspectedRepository: GitHubRepositorySummary?
+    @State private var page: Page?
+    @State private var creatingRepository = false
+    @State private var savingSettings = false
     @State private var library: GitHubRepositoryService.Library?
     @State private var libraryAttempt = UUID()
     @State private var libraryLoading = true
@@ -64,13 +80,30 @@ struct GitHubRepositoriesView: View {
     private var isLoading: Bool { scope == .library ? libraryLoading : searchLoading }
 
     var body: some View {
-        RepositoryPageStack(selection: $inspectedRepository, title: \.name) {
+        RepositoryPageStack(
+            selection: $page, title: \.title, allowsBackNavigation: !creatingRepository && !savingSettings,
+            onBack: settingsBackAction
+        ) {
             browser
-        } detail: { repository in
-            GitHubRepositoryOverview(repository: repository, coordinator: coordinator)
+        } detail: { page in
+            switch page {
+            case .create:
+                GitHubRepositoryCreateView(
+                    service: service, isCreating: $creatingRepository,
+                    onCancel: { self.page = nil }, onCreated: didCreateRepository
+                )
+            case .overview(let repository, let details):
+                GitHubRepositoryOverview(repository: repository, coordinator: coordinator, initialDetails: details) {
+                    self.page = .settings($0)
+                }
                 .id(repository.id)
+            case .settings(let details):
+                GitHubRepositorySettingsView(
+                    details: details, service: service, isSaving: $savingSettings, onUpdate: didUpdateSettings
+                )
+                .id(details.summary.id)
+            }
         }
-        .onChange(of: scope) { selection = nil }
         .onChange(of: githubQuery) {
             guard githubQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             searchRequest = nil
@@ -83,6 +116,27 @@ struct GitHubRepositoriesView: View {
         .task(id: searchRequest) {
             if let searchRequest { await loadSearch(searchRequest) }
         }
+    }
+
+    private var settingsBackAction: (() -> Void)? {
+        guard case .settings(let details) = page else { return nil }
+        return { page = .overview(details.summary, details: details) }
+    }
+
+    private func didUpdateSettings(_ details: GitHubRepositoryService.Details) {
+        let summary = details.summary
+        if let library {
+            self.library = GitHubRepositoryService.Library(
+                account: library.account, repositories: library.repositories.map { $0.id == summary.id ? summary : $0 }
+            )
+        }
+        if let searchResults {
+            self.searchResults = SearchResults(
+                repositories: searchResults.repositories.map { $0.id == summary.id ? summary : $0 },
+                totalCount: searchResults.totalCount, incomplete: searchResults.incomplete, nextPage: searchResults.nextPage
+            )
+        }
+        page = .settings(details)
     }
 
     private var browser: some View {
@@ -117,13 +171,13 @@ struct GitHubRepositoriesView: View {
                 .accessibilityLabel("GitHub Repositories")
                 .contextMenu(forSelectionType: Int64.self) { ids in
                     if let repository = displayedRows.first(where: { ids.contains($0.id) }) {
-                        Button("View Repository", systemImage: "folder") { inspectedRepository = repository }
+                        Button("View Repository", systemImage: "folder") { page = .overview(repository) }
                         Button("Open on GitHub", systemImage: "arrow.up.right") { openURL(repository.webURL) }
                     }
                 } primaryAction: { ids in
                     if let repository = displayedRows.first(where: { ids.contains($0.id) }) {
                         selection = repository.id
-                        inspectedRepository = repository
+                        page = .overview(repository)
                     }
                 }
 
@@ -166,8 +220,8 @@ struct GitHubRepositoriesView: View {
     private func headerActions(selected: GitHubRepositorySummary?) -> some View {
         HStack(spacing: 8) {
             if let selected {
-                Button("View Repository", systemImage: "folder") { inspectedRepository = selected }
-                    .buttonStyle(.borderedProminent)
+                Button("View Repository", systemImage: "folder") { page = .overview(selected) }
+                    .buttonStyle(.bordered)
             }
 
             Button("Refresh Repositories", systemImage: "arrow.clockwise", action: retry)
@@ -175,13 +229,19 @@ struct GitHubRepositoriesView: View {
                 .help("Refresh Repositories")
                 .disabled(isLoading || (scope == .search && searchRequest == nil))
                 .keyboardShortcut("r", modifiers: .command)
+
+            Button("New Repository", systemImage: "plus") { page = .create }
+                .buttonStyle(.borderedProminent)
         }
         .controlSize(.large)
     }
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker("Repository Scope", selection: $scope) {
+            Picker("Repository Scope", selection: Binding(get: { scope }, set: { newScope in
+                scope = newScope
+                selection = nil
+            })) {
                 ForEach(Scope.allCases, id: \.self) { scope in Text(scope.rawValue).tag(scope) }
             }
             .workspaceTabPickerStyle()
@@ -362,6 +422,20 @@ struct GitHubRepositoriesView: View {
         } else if let request = searchRequest {
             startSearch(request.query, page: searchError == nil ? 1 : request.page)
         }
+    }
+
+    private func didCreateRepository(_ repository: GitHubRepositorySummary, account: String) {
+        let previous = library?.account == account ? library?.repositories ?? [] : []
+        library = GitHubRepositoryService.Library(
+            account: account, repositories: [repository] + previous.filter { $0.id != repository.id }
+        )
+        scope = .library
+        libraryQuery = ""
+        owner = nil
+        visibility = nil
+        selection = repository.id
+        libraryAttempt = UUID()
+        page = .overview(repository)
     }
 
     private func submitSearch() {

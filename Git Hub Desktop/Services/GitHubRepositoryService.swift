@@ -13,7 +13,7 @@ nonisolated struct GitHubRepositorySummary: Decodable, Identifiable, Sendable {
     let webURL: URL
     let summary: String?
     let language: String?
-    let topics: [String]?
+    private(set) var topics: [String]?
     let archived: Bool
     let fork: Bool
     let pushedAt: Date?
@@ -25,6 +25,8 @@ nonisolated struct GitHubRepositorySummary: Decodable, Identifiable, Sendable {
     var displayVisibility: GitHubRepositoryVisibility {
         visibility.flatMap(GitHubRepositoryVisibility.init(rawValue:)) ?? (isPrivate ? .private : .public)
     }
+
+    fileprivate mutating func setTopics(_ names: [String]) { topics = names }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, language, topics, archived, fork, visibility
@@ -58,6 +60,11 @@ nonisolated struct GitHubRepositorySummary: Decodable, Identifiable, Sendable {
 nonisolated struct GitHubRepositoryService: Sendable {
     private let cli = GitHubCLIService()
 
+    private struct ValidationResponse: Decodable {
+        struct Issue: Decodable { let message: String? }
+        let errors: [Issue]?
+    }
+
     struct Library: Sendable {
         let account: String
         let repositories: [GitHubRepositorySummary]
@@ -65,19 +72,25 @@ nonisolated struct GitHubRepositoryService: Sendable {
 
     struct Details: Decodable, Sendable {
         struct License: Decodable, Sendable { let name: String }
+        private struct Permissions: Decodable { let admin: Bool? }
 
-        let summary: GitHubRepositorySummary
+        private(set) var summary: GitHubRepositorySummary
         let defaultBranch: String?
         let httpsCloneURL: String?
         let sshCloneURL: String?
         let homepage: String?
         let license: License?
+        let canAdminister: Bool
+
+        var canEditGeneralSettings: Bool { canAdminister && !summary.archived }
+
+        fileprivate mutating func setTopics(_ names: [String]) { summary.setTopics(names) }
 
         private enum CodingKeys: String, CodingKey {
             case defaultBranch = "default_branch"
             case httpsCloneURL = "clone_url"
             case sshCloneURL = "ssh_url"
-            case homepage, license
+            case homepage, license, permissions
         }
 
         init(from decoder: any Decoder) throws {
@@ -88,6 +101,7 @@ nonisolated struct GitHubRepositoryService: Sendable {
             sshCloneURL = try values.decodeIfPresent(String.self, forKey: .sshCloneURL)
             homepage = try values.decodeIfPresent(String.self, forKey: .homepage)
             license = try values.decodeIfPresent(License.self, forKey: .license)
+            canAdminister = try values.decodeIfPresent(Permissions.self, forKey: .permissions)?.admin == true
         }
     }
 
@@ -234,15 +248,45 @@ nonisolated struct GitHubRepositoryService: Sendable {
     }
 
     func library() async throws -> Library {
-        struct Account: Decodable, Sendable { let login: String }
-        async let account: Account = get("user")
+        async let account = accountLogin()
         async let pages: [[GitHubRepositorySummary]] = get(
             "user/repos?per_page=100&sort=pushed&direction=desc", arguments: ["--paginate", "--slurp"]
         )
         let (profile, repositoryPages) = try await (account, pages)
         var seen = Set<Int64>()
         let repositories = repositoryPages.lazy.flatMap { $0 }.filter { seen.insert($0.id).inserted }
-        return Library(account: profile.login, repositories: Array(repositories))
+        return Library(account: profile, repositories: Array(repositories))
+    }
+
+    func accountLogin() async throws -> String {
+        struct Account: Decodable { let login: String }
+        let account: Account = try await get("user")
+        return account.login
+    }
+
+    func organizations() async throws -> [String] {
+        struct Organization: Decodable { let login: String }
+        let pages: [[Organization]] = try await get("user/orgs?per_page=100", arguments: ["--paginate", "--slurp"])
+        return Set(pages.joined().map(\.login)).sorted(using: .localizedStandard)
+    }
+
+    func create(
+        account: String, organization: String?, name: String, description: String, isPrivate: Bool, addReadme: Bool
+    ) async throws -> GitHubRepositorySummary {
+        let activeAccount = try await accountLogin()
+        guard activeAccount.caseInsensitiveCompare(account) == .orderedSame else {
+            throw GitHubRepositoryError.requestFailed("The active GitHub account changed. Reload the owner options before creating a repository.")
+        }
+
+        let resource = organization.map { "orgs/\($0)/repos" } ?? "user/repos"
+        do {
+            return try await request(resource, method: "POST", arguments: [
+                "-f", "name=\(name)", "-f", "description=\(description)",
+                "-F", "private=\(isPrivate)", "-F", "auto_init=\(addReadme)"
+            ])
+        } catch GitHubRepositoryError.notFound where organization != nil {
+            throw GitHubRepositoryError.requestFailed("GitHub couldn’t find this organization or grant access to it for the active account.")
+        }
     }
 
     func search(_ query: String, page: Int) async throws -> SearchPage {
@@ -253,6 +297,56 @@ nonisolated struct GitHubRepositoryService: Sendable {
 
     func details(for repository: GitHubRepositorySummary) async throws -> Details {
         try await get("repos/\(repository.fullName)")
+    }
+
+    func updateAbout(
+        description: String?, website: String?, from original: Details
+    ) async throws -> Details {
+        let current = try await editableDetails(for: original.summary)
+        var fields: [String] = []
+        if let description, description != (current.summary.summary ?? "") {
+            guard (current.summary.summary ?? "") == (original.summary.summary ?? "") else {
+                throw GitHubRepositoryError.settingsChanged
+            }
+            fields += ["-f", "description=\(description)"]
+        }
+        if let website, website != (current.homepage ?? "") {
+            guard (current.homepage ?? "") == (original.homepage ?? "") else {
+                throw GitHubRepositoryError.settingsChanged
+            }
+            fields += ["-f", "homepage=\(website)"]
+        }
+        guard !fields.isEmpty else { return current }
+        return try await request("repos/\(current.summary.fullName)", method: "PATCH", arguments: fields)
+    }
+
+    func replaceTopics(_ names: [String], from original: Details) async throws -> Details {
+        struct Topics: Decodable { let names: [String] }
+
+        var current = try await editableDetails(for: original.summary)
+        let resource = "repos/\(current.summary.fullName)/topics"
+        let existing: Topics = try await get(resource)
+        let saved: Topics
+        if Set(existing.names) == Set(names) {
+            saved = existing
+        } else {
+            guard Set(existing.names) == Set(original.summary.topics ?? []) else {
+                throw GitHubRepositoryError.settingsChanged
+            }
+            let fields = names.isEmpty ? ["-F", "names[]"] : names.flatMap { ["-f", "names[]=\($0)"] }
+            saved = try await request(resource, method: "PUT", arguments: fields)
+        }
+        current.setTopics(saved.names)
+        return current
+    }
+
+    private func editableDetails(for repository: GitHubRepositorySummary) async throws -> Details {
+        let current = try await details(for: repository)
+        guard current.summary.id == repository.id else { throw GitHubRepositoryError.notFound }
+        guard current.canEditGeneralSettings else {
+            throw GitHubRepositoryError.requestFailed("Editing requires administrator access to an active repository.")
+        }
+        return current
     }
 
     func readme(for repository: GitHubRepositorySummary) async throws -> Readme? {
@@ -364,8 +458,14 @@ nonisolated struct GitHubRepositoryService: Sendable {
     }
 
     private func get<Value: Decodable>(_ resource: String, arguments: [String] = []) async throws -> Value {
-        let result = try await cli.run(["api", "--hostname", "github.com", "--method", "GET", resource] + arguments)
         try Task.checkCancellation()
+        let value: Value = try await request(resource, method: "GET", arguments: arguments)
+        try Task.checkCancellation()
+        return value
+    }
+
+    private func request<Value: Decodable>(_ resource: String, method: String, arguments: [String]) async throws -> Value {
+        let result = try await cli.run(["api", "--hostname", "github.com", "--method", method, resource] + arguments)
         guard result.isSuccess else {
             if result.exitCode == 127 { throw GitHubRepositoryError.cliUnavailable }
             let message = result.output.split(separator: "\n").last.map(String.init) ?? ""
@@ -373,6 +473,11 @@ nonisolated struct GitHubRepositoryService: Sendable {
                 throw GitHubRepositoryError.signInRequired
             }
             if message.contains("HTTP 404") { throw GitHubRepositoryError.notFound }
+            if method != "GET",
+               let response = try? JSONDecoder().decode(ValidationResponse.self, from: Data(result.standardOutput.utf8)),
+               let issues = response.errors?.compactMap(\.message), !issues.isEmpty {
+                throw GitHubRepositoryError.requestFailed(issues.joined(separator: "\n"))
+            }
             throw GitHubRepositoryError.requestFailed(message)
         }
 
@@ -387,20 +492,21 @@ nonisolated struct GitHubRepositoryService: Sendable {
 }
 
 nonisolated enum GitHubRepositoryError: LocalizedError {
-    case cliUnavailable, signInRequired, notFound, requestFailed(String)
+    case cliUnavailable, signInRequired, notFound, settingsChanged, requestFailed(String)
 
     var needsSettings: Bool {
         switch self {
         case .cliUnavailable, .signInRequired: true
-        case .notFound, .requestFailed: false
+        case .notFound, .settingsChanged, .requestFailed: false
         }
     }
 
     var errorDescription: String? {
         switch self {
-        case .cliUnavailable: "Install GitHub CLI to browse repositories."
+        case .cliUnavailable: "Install GitHub CLI to connect to GitHub."
         case .signInRequired: "Sign in to GitHub CLI in Settings, then try again."
         case .notFound: "GitHub couldn’t find this resource."
+        case .settingsChanged: "These settings changed on GitHub. Reload to review the latest values before saving."
         case .requestFailed(let message): message.isEmpty ? "GitHub couldn’t complete the request." : message
         }
     }

@@ -4,6 +4,8 @@ import SwiftUI
 struct RepositoryPageStack<Item, Root: View, Detail: View>: View {
     @Binding var selection: Item?
     let title: (Item) -> String
+    var allowsBackNavigation = true
+    var onBack: (() -> Void)? = nil
     @ViewBuilder let root: () -> Root
     @ViewBuilder let detail: (Item) -> Detail
 
@@ -11,6 +13,7 @@ struct RepositoryPageStack<Item, Root: View, Detail: View>: View {
         PageController(
             root: root(),
             detail: selection.map(detail),
+            allowsBackNavigation: allowsBackNavigation && onBack == nil,
             didPop: { selection = nil }
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -19,10 +22,11 @@ struct RepositoryPageStack<Item, Root: View, Detail: View>: View {
             if selection != nil {
                 ToolbarItem(placement: .navigation) {
                     Button("Back", systemImage: "chevron.backward") {
-                        selection = nil
+                        if let onBack { onBack() } else { selection = nil }
                     }
                     .labelStyle(.iconOnly)
                     .keyboardShortcut("[", modifiers: .command)
+                    .disabled(!allowsBackNavigation)
                 }
             }
         }
@@ -32,6 +36,7 @@ struct RepositoryPageStack<Item, Root: View, Detail: View>: View {
 private struct PageController<Root: View, Detail: View>: NSViewControllerRepresentable {
     let root: Root
     let detail: Detail?
+    let allowsBackNavigation: Bool
     let didPop: () -> Void
 
     func makeNSViewController(context: Context) -> Controller {
@@ -39,7 +44,7 @@ private struct PageController<Root: View, Detail: View>: NSViewControllerReprese
     }
 
     func updateNSViewController(_ controller: Controller, context: Context) {
-        controller.update(root: root, detail: detail, didPop: didPop)
+        controller.update(root: root, detail: detail, allowsBackNavigation: allowsBackNavigation, didPop: didPop)
     }
 
     final class Controller: NSViewController, NSPageControllerDelegate {
@@ -73,8 +78,9 @@ private struct PageController<Root: View, Detail: View>: NSViewControllerReprese
             pages.navigateForward(to: "list")
         }
 
-        func update(root: Root, detail: Detail?, didPop: @escaping () -> Void) {
+        func update(root: Root, detail: Detail?, allowsBackNavigation: Bool, didPop: @escaping () -> Void) {
             self.didPop = didPop
+            pages.allowsBackNavigation = allowsBackNavigation
             let page = HostedPage(root: root, detail: detail)
             if isTransitioning {
                 pendingPage = page
@@ -150,8 +156,10 @@ private struct PageController<Root: View, Detail: View>: NSViewControllerReprese
     }
 
     private final class BackPageController: NSPageController {
+        var allowsBackNavigation = true
+
         override func wantsScrollEventsForSwipeTracking(on axis: NSEvent.GestureAxis) -> Bool {
-            selectedIndex > 0 && super.wantsScrollEventsForSwipeTracking(on: axis)
+            allowsBackNavigation && selectedIndex > 0 && super.wantsScrollEventsForSwipeTracking(on: axis)
         }
 
         override func scrollWheel(with event: NSEvent) {
