@@ -75,26 +75,11 @@ struct ChangesView: View {
         .onChange(of: repo.id) { commitMessageRequest = nil }
     }
     
-    private func handleMove(_ direction: MoveCommandDirection) {
-        guard !viewModel.changedFiles.isEmpty else { return }
-        
-        let currentIndex = viewModel.changedFiles.firstIndex { $0.id == viewModel.selectedFileForDiff?.id } ?? 0
-        var newIndex = currentIndex
-        
-        switch direction {
-        case .up:
-            newIndex = max(0, currentIndex - 1)
-        case .down:
-            newIndex = min(viewModel.changedFiles.count - 1, currentIndex + 1)
-        default:
-            return
-        }
-        
-        if newIndex != currentIndex {
-            let nextFile = viewModel.changedFiles[newIndex]
-            Task {
-                try? await viewModel.loadDiff(for: nextFile, at: repo)
-            }
+    private var diffSelection: Binding<ChangedFile.ID?> {
+        Binding {
+            viewModel.selectedFileForDiff?.id
+        } set: { fileID in
+            viewModel.selectChangedFileForDiff(fileID, at: repo)
         }
     }
     
@@ -383,37 +368,31 @@ struct ChangesView: View {
                 
                 Divider()
                 HSplitView {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(viewModel.changedFiles) { file in
-                                ChangedFileRowView(
-                                    file: file,
-                                    repo: repo,
-                                    viewModel: viewModel,
-                                    isSelected: selectedFiles.contains(file.path),
-                                    isViewingDiff: viewModel.selectedFileForDiff?.id == file.id,
-                                    error: $error,
-                                    toggleSelection: {
-                                        if selectedFiles.contains(file.path) {
-                                            selectedFiles.remove(file.path)
-                                        } else {
-                                            selectedFiles.insert(file.path)
-                                        }
-                                    }
-                                )
-                                
-                                if file.path != viewModel.changedFiles.last?.path {
-                                    Divider()
+                    List(viewModel.changedFiles, selection: diffSelection) { file in
+                        ChangedFileRowView(
+                            file: file,
+                            repo: repo,
+                            viewModel: viewModel,
+                            isMarkedForBatchAction: Binding {
+                                selectedFiles.contains(file.path)
+                            } set: { isMarked in
+                                if isMarked {
+                                    selectedFiles.insert(file.path)
+                                } else {
+                                    selectedFiles.remove(file.path)
                                 }
-                            }
-                        }
+                            },
+                            error: $error
+                        )
+                        .tag(file.id)
+                        .listRowSeparator(.hidden)
                     }
-                    .frame(minWidth: 350,maxWidth: 500)
-                    .focusable()
+                    .listStyle(.inset)
+                    .alternatingRowBackgrounds(.disabled)
+                    .scrollContentBackground(.hidden)
                     .focused($isListFocused)
-                    .onMoveCommand { direction in
-                        handleMove(direction)
-                    }
+                    .accessibilityLabel("Changed Files")
+                    .frame(minWidth: 350, maxWidth: 500)
                     .frame(maxHeight: .infinity)
                     
                     if let selectedFile = viewModel.selectedFileForDiff {
@@ -580,10 +559,8 @@ struct ChangedFileRowView: View {
     let file: ChangedFile
     let repo: Repo
     let viewModel: MainViewModel
-    let isSelected: Bool
-    let isViewingDiff: Bool
+    @Binding var isMarkedForBatchAction: Bool
     @Binding var error: String?
-    let toggleSelection: () -> Void
     
     var body: some View {
         HStack(spacing: 0) {
@@ -625,6 +602,7 @@ struct ChangedFileRowView: View {
                             }
                         }
                     }
+                    .buttonStyle(.bordered)
                 } else {
                     SmallButton(title: "Stage", tint: .blue) {
                         Task {
@@ -635,6 +613,7 @@ struct ChangedFileRowView: View {
                             }
                         }
                     }
+                    .buttonStyle(.bordered)
                 }
                 
                 SmallButton(title: "Discard", tint: .red) {
@@ -646,28 +625,14 @@ struct ChangedFileRowView: View {
                         }
                     }
                 }
-                
-                Image(systemName: isSelected ? "checkmark.square.fill" : "square")
-                    .foregroundStyle(isSelected ? .blue : .secondary)
-                    .appFont(size: 16)
-                    .padding(4)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        toggleSelection()
-                    }
+                .buttonStyle(.bordered)
+
+                Toggle("Include \(file.path) in batch actions", isOn: $isMarkedForBatchAction)
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
             }
-            .padding()
-        }
-        .contentShape(Rectangle())
-        .background(
-            isViewingDiff
-            ? (file.isStaged ? Color.green.opacity(0.18) : Color.red.opacity(0.18))
-            : (file.isStaged ? Color.green.opacity(0.08) : Color.red.opacity(0.06))
-        )
-        .onTapGesture {
-            Task {
-                try? await viewModel.loadDiff(for: file, at: repo)
-            }
+            .padding(.vertical, 10)
+            .padding(.horizontal, 8)
         }
     }
     

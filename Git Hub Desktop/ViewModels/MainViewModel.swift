@@ -23,6 +23,9 @@ class MainViewModel {
     
     var selectedRepo: Repo? = nil {
         didSet {
+            if oldValue?.id != selectedRepo?.id {
+                changesDiffTask?.cancel()
+            }
             if let repo = selectedRepo {
                 if repo.id != lastLoadedRepoId {
                     lastLoadedRepoId = repo.id
@@ -63,6 +66,7 @@ class MainViewModel {
     var selectedFileForDiff: ChangedFile? = nil
     var currentDiff: FileDiff? = nil
     var isDiffLoading: Bool = false
+    private var changesDiffTask: Task<Void, Never>?
     
     var selectedBranchForAction: String? = nil
     var isRemoteBranchAction: Bool = false
@@ -181,6 +185,7 @@ class MainViewModel {
     private func loadChanges(for repo: Repo) async throws {
         let path = repo.path
         let files = try await service.status(at: path)
+        guard selectedRepo == nil || selectedRepo?.id == repo.id else { return }
         self.changedFiles = files
         
         // Keep a conflicted file selected during a merge so Changes can immediately show
@@ -189,32 +194,8 @@ class MainViewModel {
             ? (files.first(where: { $0.status == "Conflicted" }) ?? files.first)
             : files.first
 
-        // Clear diff if selected file no longer exists or select a default file.
-        if let selected = self.selectedFileForDiff {
-            if let updatedFile = files.first(where: { $0.id == selected.id }) {
-                self.selectedFileForDiff = updatedFile
-                Task {
-                    try? await self.loadDiff(for: updatedFile, at: repo)
-                }
-            } else {
-                if let firstFile = defaultFile {
-                    self.selectedFileForDiff = firstFile
-                    Task {
-                        try? await self.loadDiff(for: firstFile, at: repo)
-                    }
-                } else {
-                    self.selectedFileForDiff = nil
-                    self.currentDiff = nil
-                }
-            }
-        } else {
-            if let firstFile = defaultFile {
-                self.selectedFileForDiff = firstFile
-                Task {
-                    try? await self.loadDiff(for: firstFile, at: repo)
-                }
-            }
-        }
+        let selectedFile = files.first { $0.id == selectedFileForDiff?.id } ?? defaultFile
+        updateChangesDiff(for: selectedFile, at: repo)
     }
     
     private func loadHistory(for repo: Repo) async throws {
@@ -238,17 +219,41 @@ class MainViewModel {
     
     // MARK: - Diff
     
+    func selectChangedFileForDiff(_ fileID: ChangedFile.ID?, at repo: Repo) {
+        let file = changedFiles.first { $0.id == fileID }
+        guard file?.id == fileID, fileID != selectedFileForDiff?.id else { return }
+        updateChangesDiff(for: file, at: repo)
+    }
+
+    private func updateChangesDiff(for file: ChangedFile?, at repo: Repo) {
+        guard selectedRepo == nil || selectedRepo?.id == repo.id else { return }
+        changesDiffTask?.cancel()
+        if file == nil || selectedFileForDiff?.id != file?.id || selectedFileForDiff?.isStaged != file?.isStaged {
+            currentDiff = nil
+        }
+        selectedFileForDiff = file
+        isDiffLoading = file != nil
+        changesDiffTask = file.map { file in
+            Task { [weak self] in
+                try? await self?.loadDiff(for: file, at: repo)
+            }
+        }
+    }
+
     func loadDiff(for file: ChangedFile, at repo: Repo) async throws {
+        guard !Task.isCancelled else { return }
         self.isDiffLoading = true
         
         do {
             let diff = try await service.getDiff(for: file.path, isStaged: file.isStaged, at: repo.path)
+            guard !Task.isCancelled else { return }
             withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
                 self.selectedFileForDiff = file
                 self.currentDiff = diff
                 self.isDiffLoading = false
             }
         } catch {
+            guard !Task.isCancelled else { return }
             self.isDiffLoading = false
             self.errorMessage = error.localizedDescription
             throw error
