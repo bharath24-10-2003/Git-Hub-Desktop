@@ -162,7 +162,7 @@ struct PullRequestDetailView: View {
                     Text(pane == .files ? "Files (\(pr.changedFiles))" : pane.rawValue).tag(pane)
                 }
             }
-            .pickerStyle(.segmented)
+            .pullRequestNavigationPickerStyle()
             .labelsHidden()
 
             if refreshing || sending {

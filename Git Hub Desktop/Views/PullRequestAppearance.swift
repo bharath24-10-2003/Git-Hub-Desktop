@@ -4,6 +4,17 @@ enum PullRequestAppearance {
     static let detailInset: CGFloat = 20
 }
 
+extension View {
+    @ViewBuilder
+    func pullRequestNavigationPickerStyle() -> some View {
+        if #available(macOS 27.0, *) {
+            pickerStyle(.tabs)
+        } else {
+            pickerStyle(.segmented)
+        }
+    }
+}
+
 struct PullRequestPanel<Content: View>: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @ViewBuilder let content: Content

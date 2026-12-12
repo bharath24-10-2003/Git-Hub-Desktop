@@ -108,7 +108,7 @@ struct GitHubPullRequestsView: View {
                 Picker("Pull Request State", selection: $filter) {
                     ForEach(GitHubPullRequestFilter.allCases) { Text($0.rawValue).tag($0) }
                 }
-                .pickerStyle(.segmented)
+                .pullRequestNavigationPickerStyle()
                 .labelsHidden()
 
                 TextField("Filter loaded pull requests", text: $search)
