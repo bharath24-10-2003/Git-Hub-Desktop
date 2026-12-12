@@ -275,10 +275,7 @@ struct GitHubRepositoryCodeView: View {
             } else {
                 Color.clear.frame(width: 18, height: 1).accessibilityHidden(true)
             }
-            Image(systemName: icon(for: entry))
-                .foregroundStyle(rowIconColor(for: item))
-                .frame(width: 17)
-                .accessibilityHidden(true)
+            RepositoryFileIcon(entry: entry, isSelected: selection == item)
             Text(entry.path).appFont(.callout, weight: entry.isFolder ? .semibold : nil)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -409,25 +406,6 @@ struct GitHubRepositoryCodeView: View {
         } actions: {
             Button("Try Again", action: retry).buttonStyle(.bordered)
         }
-    }
-
-    private func icon(for entry: Entry) -> String {
-        if entry.isFolder { return "folder" }
-        if entry.isSymlink { return "link" }
-        if entry.isSubmodule { return "arrow.triangle.branch" }
-        if isSwiftFile(entry) { return "swift" }
-        return "doc"
-    }
-
-    private func rowIconColor(for item: TreeItem) -> Color {
-        if selection == item { return .secondary }
-        if item.entry.isFolder { return .accentColor }
-        if isSwiftFile(item.entry) { return .orange }
-        return .secondary
-    }
-
-    private func isSwiftFile(_ entry: Entry) -> Bool {
-        (entry.path as NSString).pathExtension.lowercased() == "swift"
     }
 
     private func githubURL(for item: TreeItem? = nil) -> URL? {
