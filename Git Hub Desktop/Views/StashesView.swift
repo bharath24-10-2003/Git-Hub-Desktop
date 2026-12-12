@@ -77,7 +77,6 @@ struct StashesView: View {
                             .padding()
                         }
                     }
-                    .background(Color(NSColor.controlBackgroundColor))
                     .padding(.bottom, 14)
                 } else {
                     NoStashView()

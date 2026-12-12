@@ -446,7 +446,6 @@ struct ChangesView: View {
                             }
                         }
                         .frame(minWidth: 500, maxHeight: .infinity)
-                        .background(Color(NSColor.controlBackgroundColor))
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                     } else if viewModel.mergeState.inProgress {
                         ContentUnavailableView(
