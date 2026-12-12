@@ -12,7 +12,6 @@ struct CommitDiffDetailView: View {
     let title: String
     let repo: Repo
     let viewModel: MainViewModel
-    var onBack: (() -> Void)? = nil
     
     @State private var changedFiles: [ChangedFile] = []
     @State private var selectedFileForDiff: ChangedFile? = nil
@@ -26,31 +25,6 @@ struct CommitDiffDetailView: View {
     
     var body: some View {
         VStack(spacing: 0) {
-            if let onBack = onBack {
-                // Header with Back Button
-                HStack(spacing: 16) {
-                    Button(action: onBack) {
-                        Image(systemName: "chevron.left")
-                            .appFont(.headline)
-                    }
-                    .clipShape(Circle())
-                    .buttonStyle(.borderedProminent)
-                    
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .appFont(.title3)
-                            .bold()
-                        Text("Hash: \(hash)")
-                            .appFont(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-                .padding()
-                
-                Divider()
-            }
-            
             if isLoading {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -91,37 +65,30 @@ struct CommitDiffDetailView: View {
                     }
                     
                     // Right Pane: Diff
-                    if selectedFileForDiff != nil {
-                        VStack {
-                            if let selectedFile = selectedFileForDiff {
-                                ZStack {
-                                    if let diff = currentDiff {
-                                        DiffRendererView(
-                                            diff: diff,
-                                            file: selectedFile,
-                                            previewURL: previewURL
-                                        )
-                                            .padding()
-                                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                                            .opacity(isDiffLoading ? 0.45 : 1.0)
-                                            .blur(radius: isDiffLoading ? 0.8 : 0)
-                                            .animation(.easeInOut, value: isDiffLoading)
-                                            .id(selectedFile.id)
-                                            .transition(.asymmetric(
-                                                insertion: .move(edge: .trailing).combined(with: .opacity),
-                                                removal: .move(edge: .leading).combined(with: .opacity)
-                                            ))
+                    if let selectedFile = selectedFileForDiff {
+                        ZStack {
+                            if let diff = currentDiff {
+                                DiffRendererView(
+                                    diff: diff,
+                                    file: selectedFile,
+                                    previewURL: previewURL
+                                )
+                                .padding()
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                .opacity(isDiffLoading ? 0.45 : 1.0)
+                                .blur(radius: isDiffLoading ? 0.8 : 0)
+                                .animation(.easeInOut, value: isDiffLoading)
+                                .id(selectedFile.id)
+                                .transition(.asymmetric(
+                                    insertion: .move(edge: .trailing).combined(with: .opacity),
+                                    removal: .move(edge: .leading).combined(with: .opacity)
+                                ))
+                            }
 
-                                    }
-                                    
-                                    if isDiffLoading {
-                                        ProgressView()
-                                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                            .transition(.opacity)
-                                    }
-                                }
-                            } else {
-                                NoStashView()
+                            if isDiffLoading {
+                                ProgressView()
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .transition(.opacity)
                             }
                         }
                         .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
@@ -133,7 +100,6 @@ struct CommitDiffDetailView: View {
         }
         .background(Color(NSColor.windowBackgroundColor))
         .navigationTitle(title)
-        .navigationSubtitle("Hash: \(hash)")
         .task {
             await loadFiles()
             isListFocused = true

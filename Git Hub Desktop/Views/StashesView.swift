@@ -14,99 +14,83 @@ struct StashesView: View {
     let coordinator: AppCoordinator
     
     @State var error: String? = nil
-    @State var selectedStash: GitStash? = nil
-    @State var height: CGFloat = 0
-    @State var stashViewPresented: Bool = false
+    @State private var selectedStash: GitStash?
     
     var body: some View {
-        VStack {
-            HStack {
-                TitleView(title: "Stash", desc: "All Stashes in the repository is shown here. Apply, discard or restore the stash to the current branch.")
-            }
-            .onChange(of: stashViewPresented) { oldValue, newValue in
-                if !newValue {
-                    selectedStash = nil
+        NavigationStack {
+            VStack {
+                HStack {
+                    TitleView(title: "Stash", desc: "All Stashes in the repository is shown here. Apply, discard or restore the stash to the current branch.")
                 }
-            }
-            
-            if let error {
-                ErrorBannerView(message: error ) {
-                    self.error = nil
-                }
-                .padding(.horizontal)
-            }
-            
-            ZStack {
-                GeometryReader { proxy in
-                    if !viewModel.stashes.isEmpty {
-                        ScrollView(.vertical, showsIndicators: false) {
-                            LazyVStack(spacing: 0) {
-                                ForEach(viewModel.stashes) { stash in
-                                    SingleStashView(stash: stash, applyStash: {
-                                        Task {
-                                            do {
-                                                let result = try await viewModel.applyStash(at: repo, id: stash.id)
-                                                if !result.isSuccess {
-                                                    self.error = result.error
-                                                }
-                                            } catch {
-                                                self.error = error.localizedDescription
-                                            }
-                                        }
-                                    }, popStash: {
-                                        Task {
-                                            do {
-                                                let result = try await viewModel.popStash(at: repo, id: stash.id)
-                                                if !result.isSuccess {
-                                                    self.error = result.error
-                                                }
-                                            } catch {
-                                                self.error = error.localizedDescription
-                                            }
-                                        }
-                                    }, deleteStash: {
-                                        Task {
-                                            do {
-                                                let result = try await viewModel.dropStash(at: repo, id: stash.id)
-                                                if !result.isSuccess {
-                                                    self.error = result.error
-                                                }
-                                            } catch {
-                                                self.error = error.localizedDescription
-                                            }
-                                        }
-                                    })
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        selectedStash = stash
-                                        stashViewPresented = true
-                                    }
-                                    .padding(-10)
-                                }
-                                .padding()
-                            }
-                        }
-                        .background(Color(NSColor.controlBackgroundColor))
-                        .padding(.bottom, 14)
-                        .onAppear {
-                            self.height = proxy.size.height
-                        }
-                    } else {
-                        NoStashView()
+
+                if let error {
+                    ErrorBannerView(message: error) {
+                        self.error = nil
                     }
+                    .padding(.horizontal)
                 }
-                
-                if let stash = selectedStash {
+
+                if !viewModel.stashes.isEmpty {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(viewModel.stashes) { stash in
+                                SingleStashView(stash: stash, applyStash: {
+                                    Task {
+                                        do {
+                                            let result = try await viewModel.applyStash(at: repo, id: stash.id)
+                                            if !result.isSuccess {
+                                                self.error = result.error
+                                            }
+                                        } catch {
+                                            self.error = error.localizedDescription
+                                        }
+                                    }
+                                }, popStash: {
+                                    Task {
+                                        do {
+                                            let result = try await viewModel.popStash(at: repo, id: stash.id)
+                                            if !result.isSuccess {
+                                                self.error = result.error
+                                            }
+                                        } catch {
+                                            self.error = error.localizedDescription
+                                        }
+                                    }
+                                }, deleteStash: {
+                                    Task {
+                                        do {
+                                            let result = try await viewModel.dropStash(at: repo, id: stash.id)
+                                            if !result.isSuccess {
+                                                self.error = result.error
+                                            }
+                                        } catch {
+                                            self.error = error.localizedDescription
+                                        }
+                                    }
+                                })
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    selectedStash = stash
+                                }
+                                .padding(-10)
+                            }
+                            .padding()
+                        }
+                    }
+                    .background(Color(NSColor.controlBackgroundColor))
+                    .padding(.bottom, 14)
+                } else {
+                    NoStashView()
+                }
+            }
+            .navigationDestination(item: $selectedStash) { stash in
+                RepositoryDetailLayout(repo: repo, viewModel: viewModel, coordinator: coordinator) {
                     CommitDiffDetailView(
                         hash: stash.id,
                         title: stash.message,
                         repo: repo,
-                        viewModel: viewModel,
-                        onBack: {
-                            stashViewPresented = false
-                        }
+                        viewModel: viewModel
                     )
-                    .frame(height: height)
                 }
             }
         }
