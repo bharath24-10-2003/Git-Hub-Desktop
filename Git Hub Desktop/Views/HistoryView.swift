@@ -13,65 +13,101 @@ struct HistoryView: View {
     let viewModel: MainViewModel
     let coordinator: AppCoordinator
     
-    @State var changesViewPresented: Bool = false
-    @State var SelectedCommit: Commit?
-    @State var height: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var headerGeometry
+    @State private var selectedCommit: Commit?
     
     var body: some View {
-        VStack {
-            HStack {
-                TitleView(title: "History", desc: "All commits in \(viewModel.historyBranch ?? (viewModel.currentBranch.isEmpty ? repo.currentBranch : viewModel.currentBranch)) branch")
-                BaseButton(title: "Cherry pick") {
-                    coordinator.presentCherryPick(for: repo)
+        NavigationStack {
+            VStack {
+                historyHeader(showsActions: true)
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(viewModel.commits) { commit in
+                            HistoryCommitView(commit: commit, repo: repo, viewModel: viewModel)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    selectedCommit = commit
+                                }
+                                .padding(-10)
+                        }
+                        .padding()
+                    }
                 }
-                BaseButton(title: "Refresh") {
-                    Task {
-                        await viewModel.loadRepositoryData(for: repo)
+                .padding(.bottom, 14)
+            }
+            .navigationDestination(item: $selectedCommit) { commit in
+                RepositoryDetailLayout(repo: repo, viewModel: viewModel, coordinator: coordinator) {
+                    VStack {
+                        historyHeader(showsActions: false)
+                        CommitDiffDetailView(
+                            hash: commit.id,
+                            title: commit.message,
+                            repo: repo,
+                            viewModel: viewModel
+                        )
+                    }
+                }
+            }
+        }
+        .onChange(of: historyBranch) {
+            selectedCommit = nil
+        }
+    }
+
+    private var historyBranch: String {
+        viewModel.historyBranch ?? (viewModel.currentBranch.isEmpty ? repo.currentBranch : viewModel.currentBranch)
+    }
+
+    private func historyHeader(showsActions: Bool) -> some View {
+        let isShowingDiff = selectedCommit != nil
+        let isActiveHeader = showsActions != isShowingDiff
+
+        return HStack {
+            VStack(alignment: .leading) {
+                Text("History")
+                    .appFont(size: 24, weight: .semibold)
+                    .accessibilityAddTraits(.isHeader)
+                    .matchedGeometryEffect(
+                        id: "historyTitle",
+                        in: headerGeometry,
+                        properties: .position,
+                        anchor: .topLeading,
+                        isSource: isActiveHeader
+                    )
+                    .padding(.bottom, 4)
+
+                Text("All commits in \(historyBranch) branch")
+                    .appFont(size: 14, weight: .regular)
+                    .opacity(0.7)
+                    .matchedGeometryEffect(
+                        id: "historyBranchContext",
+                        in: headerGeometry,
+                        properties: .position,
+                        anchor: .topLeading,
+                        isSource: isActiveHeader
+                    )
+            }
+            .padding(.vertical, 12)
+            .padding(.leading, 12)
+
+            Spacer()
+
+            if showsActions {
+                HStack {
+                    BaseButton(title: "Cherry pick") {
+                        coordinator.presentCherryPick(for: repo)
+                    }
+                    BaseButton(title: "Refresh") {
+                        Task {
+                            await viewModel.loadRepositoryData(for: repo)
+                        }
                     }
                 }
                 .padding(.trailing, 24)
             }
-            .onChange(of: changesViewPresented) { oldValue, newValue in
-                if !newValue {
-                    SelectedCommit = nil
-                }
-            }
-            ZStack {
-                GeometryReader { proxy in
-                    ScrollView(.vertical, showsIndicators: false) {
-                        LazyVStack(spacing: 0) {
-                            ForEach(viewModel.commits) { commit in
-                                HistoryCommitView(commit: commit, repo: repo, viewModel: viewModel)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        SelectedCommit = commit
-                                        changesViewPresented = true
-                                    }
-                                    .padding(-10)
-                              }
-                              .padding()
-                        }
-                    }
-                    .padding(.bottom, 14)
-                    .onAppear {
-                        self.height = proxy.size.height
-                    }
-                }
-
-                if let commit = SelectedCommit {
-                    CommitDiffDetailView(
-                        hash: commit.id,
-                        title: commit.message,
-                        repo: repo,
-                        viewModel: viewModel,
-                        onBack: {
-                            changesViewPresented = false
-                        }
-                    )
-                    .frame(height: height)
-                }
-            }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isShowingDiff)
     }
 }
 
