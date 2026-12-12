@@ -17,9 +17,12 @@ struct DiffRendererView: View {
     let file: ChangedFile
     var previewURL: URL? = nil
     var presentation: Presentation = .card
+    var prefersTextPatch = false
+    var lineAction: ((DiffLine) -> (() -> Void)?)?
 
     private var shouldShowQuickLook: Bool {
-        Self.shouldUseQuickLook(diff: diff, file: file)
+        if prefersTextPatch && !diff.lines.isEmpty { return false }
+        return Self.shouldUseQuickLook(diff: diff, file: file)
     }
 
     private static let previewableExtensions: Set<String> = [
@@ -83,14 +86,25 @@ struct DiffRendererView: View {
             } else {
                 GeometryReader { geometry in
                     ScrollView(showsIndicators: true) {
-                        VStack(alignment: .leading, spacing: 0) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
                             let lines = diff.lines.filter { $0.type != .fileHeader }
                             ForEach(lines) { line in
-                                DiffLineView(
-                                    line: line,
-                                    language: language,
-                                    showsChangeMarker: presentation == .workspace
-                                )
+                                HStack(spacing: 0) {
+                                    DiffLineView(
+                                        line: line,
+                                        language: language,
+                                        showsChangeMarker: presentation == .workspace
+                                    )
+                                    if let action = lineAction?(line) {
+                                        let location = line.newLineNumber.map { "new line \($0)" }
+                                            ?? line.oldLineNumber.map { "original line \($0)" } ?? "line"
+                                        Button("Comment on \(location)", systemImage: "text.bubble", action: action)
+                                            .labelStyle(.iconOnly)
+                                            .buttonStyle(.borderless)
+                                            .frame(minWidth: 28, minHeight: 24)
+                                            .help("Comment on \(location)")
+                                    }
+                                }
                             }
                         }
                         .padding(.vertical, 8)

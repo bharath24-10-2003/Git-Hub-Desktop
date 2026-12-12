@@ -17,6 +17,7 @@ struct Git_Hub_DesktopApp: App {
             ContentView(coordinator: coordinator)
                 .preferredColorScheme(appTheme.colorScheme)
         }
+        .commands { PullRequestWindowCommands() }
         
 #if os(macOS)
         Settings {
