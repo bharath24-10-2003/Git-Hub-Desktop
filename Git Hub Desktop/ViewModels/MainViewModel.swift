@@ -107,7 +107,7 @@ class MainViewModel {
                 break // core data handles branches
             case .stashes:
                 try await loadStashes(for: repo)
-            case .pullRequests, .releases, .repositories:
+            case .pullRequests, .releases, .repositories, .notifications:
                 break
             }
             

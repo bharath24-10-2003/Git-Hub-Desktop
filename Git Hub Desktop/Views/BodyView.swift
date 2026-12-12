@@ -19,6 +19,8 @@ struct BodyView: View {
             switch (section, repo) {
             case (.repositories, _):
                 GitHubRepositoriesView(coordinator: coordinator)
+            case (.notifications, _):
+                GitHubNotificationsView()
             case (.changes, let repo?):
                 ChangesView(repo: repo, viewModel: viewModel, coordinator: coordinator)
             case (.history, let repo?):

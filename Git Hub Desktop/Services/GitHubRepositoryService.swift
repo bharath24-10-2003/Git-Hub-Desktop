@@ -619,13 +619,69 @@ nonisolated struct GitHubRepositoryService: Sendable {
     }
 }
 
+extension GitHubRepositoryService {
+    struct NotificationPage: Sendable {
+        let threads: [GitHubNotification]
+        let nextPage: Int?
+    }
+
+    enum NotificationAction: Sendable {
+        case markRead, markDone
+    }
+
+    func notifications(
+        scope: GitHubNotificationScope, repository: GitHubNotification.Repository?, page: Int
+    ) async throws -> NotificationPage {
+        let resource: String
+        if let repository {
+            guard let route = repository.route else { throw GitHubRepositoryError.notFound }
+            resource = "\(route)/notifications"
+        } else {
+            resource = "notifications"
+        }
+
+        try Task.checkCancellation()
+        let result = try await runRequest(resource, method: "GET", arguments: [
+            "--include", "-H", "X-GitHub-Api-Version: 2026-03-10",
+            "-F", "all=\(scope != .unread)", "-F", "is_done=\(scope == .done)",
+            "-F", "per_page=40", "-F", "page=\(page)"
+        ])
+        try Task.checkCancellation()
+
+        let response = result.standardOutput.replacingOccurrences(of: "\r\n", with: "\n")
+        guard let boundary = response.range(of: "\n\n") else {
+            throw GitHubRepositoryError.requestFailed("GitHub returned a notifications response the app couldn’t read.")
+        }
+
+        let hasNext = response[..<boundary.lowerBound].split(separator: "\n").contains { header in
+            header.lowercased().hasPrefix("link:") && header.contains("rel=\"next\"")
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let threads = try? decoder.decode([GitHubNotification].self, from: Data(response[boundary.upperBound...].utf8)) else {
+            throw GitHubRepositoryError.requestFailed("GitHub returned notifications the app couldn’t read.")
+        }
+        return NotificationPage(threads: threads, nextPage: hasNext ? page + 1 : nil)
+    }
+
+    func updateNotification(_ id: String, action: NotificationAction, account: String) async throws {
+        guard !id.isEmpty, id.utf8.allSatisfy({ (48...57).contains($0) }) else { throw GitHubRepositoryError.notFound }
+        let activeAccount = try await accountLogin()
+        guard activeAccount.caseInsensitiveCompare(account) == .orderedSame else { throw GitHubRepositoryError.accountChanged }
+        let method = action == .markRead ? "PATCH" : "DELETE"
+        _ = try await runRequest("notifications/threads/\(id)", method: method, arguments: [
+            "--silent", "-H", "X-GitHub-Api-Version: 2026-03-10"
+        ])
+    }
+}
+
 nonisolated enum GitHubRepositoryError: LocalizedError {
-    case cliUnavailable, signInRequired, notFound, settingsChanged, requestFailed(String)
+    case cliUnavailable, signInRequired, notFound, settingsChanged, accountChanged, requestFailed(String)
 
     var needsSettings: Bool {
         switch self {
         case .cliUnavailable, .signInRequired: true
-        case .notFound, .settingsChanged, .requestFailed: false
+        case .notFound, .settingsChanged, .accountChanged, .requestFailed: false
         }
     }
 
@@ -634,6 +690,7 @@ nonisolated enum GitHubRepositoryError: LocalizedError {
         case .cliUnavailable: "Install GitHub CLI to connect to GitHub."
         case .signInRequired: "Sign in to GitHub CLI in Settings, then try again."
         case .notFound: "GitHub couldn’t find this resource."
+        case .accountChanged: "The active GitHub account changed. Refresh Notifications to continue."
         case .settingsChanged: "These settings changed on GitHub. Reload to review the latest values before saving."
         case .requestFailed(let message): message.isEmpty ? "GitHub couldn’t complete the request." : message
         }

@@ -147,7 +147,7 @@ struct RepositoryDetailLayout<Content: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if viewModel.activeSection != .repositories {
+            if viewModel.activeSection.requiresLocalRepository {
                 TopBar(repo: repo, viewModel: viewModel, coordinator: coordinator)
                 Divider().padding(.vertical)
             }

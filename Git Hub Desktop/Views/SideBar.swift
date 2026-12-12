@@ -33,7 +33,7 @@ struct Sidebar: View {
                             
                             Button {
                                 selectedRepo = repo
-                                if selectedSection == .repositories { selectedSection = .changes }
+                                if !selectedSection.requiresLocalRepository { selectedSection = .changes }
                             } label: {
                                 
                                 HStack {
@@ -45,7 +45,7 @@ struct Sidebar: View {
                                 .padding(10)
                                 .contentShape(Rectangle())
                                 .background(
-                                    selectedRepo == repo && selectedSection != .repositories
+                                    selectedRepo == repo && selectedSection.requiresLocalRepository
                                     ? Color.gray.opacity(0.15)
                                     : Color.clear
                                 )

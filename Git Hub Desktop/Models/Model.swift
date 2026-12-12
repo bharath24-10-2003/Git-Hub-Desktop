@@ -65,6 +65,7 @@ enum RepoSection: String, CaseIterable, Identifiable {
     case pullRequests
     case releases
     case repositories
+    case notifications
 
     enum Group: CaseIterable {
         case git
@@ -79,6 +80,8 @@ enum RepoSection: String, CaseIterable, Identifiable {
     }
     
     var id: String { rawValue }
+
+    var requiresLocalRepository: Bool { self != .repositories && self != .notifications }
     
     var title: String {
         switch self {
@@ -96,6 +99,8 @@ enum RepoSection: String, CaseIterable, Identifiable {
             return "Releases"
         case .repositories:
             return "Repositories"
+        case .notifications:
+            return "Notifications"
         }
     }
 
@@ -103,7 +108,7 @@ enum RepoSection: String, CaseIterable, Identifiable {
         switch self {
         case .changes, .history, .branches, .stashes:
             return .git
-        case .pullRequests, .releases, .repositories:
+        case .pullRequests, .releases, .repositories, .notifications:
             return .github
         }
     }
@@ -124,6 +129,8 @@ enum RepoSection: String, CaseIterable, Identifiable {
             return "tag"
         case .repositories:
             return "externaldrive"
+        case .notifications:
+            return "bell"
         }
     }
 }
