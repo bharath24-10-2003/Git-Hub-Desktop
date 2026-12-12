@@ -203,8 +203,7 @@ struct RebaseAssistantModal: View {
         let isSelected = selectedFile?.id == file.id
         
         return HStack {
-            Image(systemName: "doc.text")
-                .foregroundStyle(isResolved ? .green : .red)
+            RepositoryFileIcon(path: file.path)
             
             VStack(alignment: .leading, spacing: 2) {
                 Text(file.path.split(separator: "/").last.map(String.init) ?? file.path)

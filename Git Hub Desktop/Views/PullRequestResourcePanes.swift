@@ -397,27 +397,30 @@ private struct PullRequestFileBrowser: View {
             } else {
                 List(visible, selection: $selectedFile) { file in
                     let path = file.filename as NSString
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(path.lastPathComponent)
-                            .font(.system(.body, design: .monospaced).weight(.semibold))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        if !path.deletingLastPathComponent.isEmpty {
-                            Text(path.deletingLastPathComponent)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                    HStack(alignment: .top, spacing: 8) {
+                        RepositoryFileIcon(path: file.filename, isSelected: selectedFile == file.filename)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(path.lastPathComponent)
+                                .font(.system(.body, design: .monospaced).weight(.semibold))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
-                        }
-                        HStack(spacing: 8) {
-                            Text(file.status.capitalized)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                            PullRequestChangeCounts(
-                                additions: file.additions,
-                                deletions: file.deletions,
-                                selected: selectedFile == file.filename
-                            )
+                            if !path.deletingLastPathComponent.isEmpty {
+                                Text(path.deletingLastPathComponent)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            HStack(spacing: 8) {
+                                Text(file.status.capitalized)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                PullRequestChangeCounts(
+                                    additions: file.additions,
+                                    deletions: file.deletions,
+                                    selected: selectedFile == file.filename
+                                )
+                            }
                         }
                     }
                     .padding(.vertical, 3)
@@ -449,13 +452,16 @@ private struct PullRequestFileBrowser: View {
                             .labelStyle(.iconOnly)
                     }
                 }
-                Text(file.filename)
-                    .font(.system(.title3, design: .monospaced).weight(.semibold))
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                    .help(file.filename)
-                    .textSelection(.enabled)
-                    .accessibilityAddTraits(.isHeader)
+                HStack(alignment: .top, spacing: 8) {
+                    RepositoryFileIcon(path: file.filename)
+                    Text(file.filename)
+                        .font(.system(.title3, design: .monospaced).weight(.semibold))
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .help(file.filename)
+                        .textSelection(.enabled)
+                        .accessibilityAddTraits(.isHeader)
+                }
                 if let previous = file.previousFilename {
                     Text("Previously \(previous)").font(.subheadline).foregroundStyle(.secondary)
                 }

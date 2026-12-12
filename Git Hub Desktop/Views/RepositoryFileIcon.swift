@@ -3,8 +3,13 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct RepositoryFileIcon: View {
-    let entry: GitHubRepositoryService.Directory.Entry
-    let isSelected: Bool
+    private enum Kind {
+        case file, folder, symlink, submodule
+    }
+
+    private let path: String
+    private let kind: Kind
+    private let isSelected: Bool
 
     private enum Icon {
         case symbol(String, Color)
@@ -12,6 +17,24 @@ struct RepositoryFileIcon: View {
     }
 
     private static let systemIcons = NSCache<NSString, NSImage>()
+
+    init(path: String, isSelected: Bool = false) {
+        self.path = path
+        self.isSelected = isSelected
+        kind = .file
+    }
+
+    init(entry: GitHubRepositoryService.Directory.Entry, isSelected: Bool) {
+        path = entry.path
+        self.isSelected = isSelected
+        if entry.isSymlink {
+            kind = .symlink
+        } else if entry.isSubmodule {
+            kind = .submodule
+        } else {
+            kind = entry.isFolder ? .folder : .file
+        }
+    }
 
     var body: some View {
         Group {
@@ -30,12 +53,13 @@ struct RepositoryFileIcon: View {
     }
 
     private var icon: Icon {
-        let name = entry.path.lowercased()
+        let name = (path as NSString).lastPathComponent.lowercased()
         let fileExtension = (name as NSString).pathExtension
 
-        if entry.isSymlink { return .symbol("link", .secondary) }
-        if entry.isSubmodule { return .symbol("arrow.triangle.branch", .secondary) }
-        if entry.isFolder {
+        switch kind {
+        case .symlink: return .symbol("link", .secondary)
+        case .submodule: return .symbol("arrow.triangle.branch", .secondary)
+        case .folder:
             switch fileExtension {
             case "xcodeproj": return .symbol("hammer", .accentColor)
             case "xcworkspace": return .symbol("square.stack", .accentColor)
@@ -43,6 +67,7 @@ struct RepositoryFileIcon: View {
             case "docc": return .symbol("book.closed", .accentColor)
             default: return .symbol("folder", .accentColor)
             }
+        case .file: break
         }
 
         if name.hasPrefix(".env.") { return .symbol("gearshape", .teal) }

@@ -572,8 +572,7 @@ struct ChangedFileRowView: View {
                 .padding(.leading, 6)
             
             HStack(spacing: 12) {
-                Image(systemName: "doc.text")
-                    .foregroundStyle(statusColor(for: file.status))
+                RepositoryFileIcon(path: file.path, isSelected: viewModel.selectedFileForDiff?.id == file.id)
                 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(file.path.split(separator: "/").last.map(String.init) ?? file.path)

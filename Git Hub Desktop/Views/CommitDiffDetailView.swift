@@ -37,7 +37,7 @@ struct CommitDiffDetailView: View {
                 .frame(minWidth: 168, idealWidth: 240, maxWidth: 300, maxHeight: .infinity)
 
             VStack(spacing: 0) {
-                paneHeader(selectedFile?.path ?? "Diff")
+                paneHeader("Diff", filePath: selectedFile?.path)
                 Divider()
                 diffContent
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -69,7 +69,8 @@ struct CommitDiffDetailView: View {
                 let path = file.path as NSString
                 CommitFileRowView(
                     file: file,
-                    showsDirectory: (nameCounts[path.lastPathComponent]?.count ?? 0) > 1
+                    showsDirectory: (nameCounts[path.lastPathComponent]?.count ?? 0) > 1,
+                    isSelected: selectedFileID == file.id
                 )
                 .tag(file.id)
                 .listRowSeparator(.hidden)
@@ -83,14 +84,19 @@ struct CommitDiffDetailView: View {
         .background(Color(nsColor: .controlBackgroundColor))
     }
 
-    private func paneHeader(_ title: String, count: Int? = nil) -> some View {
-        HStack(spacing: 8) {
-            Text(title)
+    private func paneHeader(_ title: String, filePath: String? = nil, count: Int? = nil) -> some View {
+        let heading = filePath ?? title
+
+        return HStack(spacing: 8) {
+            if let filePath {
+                RepositoryFileIcon(path: filePath)
+            }
+            Text(heading)
                 .appFont(.headline)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .accessibilityAddTraits(.isHeader)
-                .help(title)
+                .help(heading)
 
             Spacer(minLength: 0)
 
@@ -198,15 +204,14 @@ struct CommitDiffDetailView: View {
 private struct CommitFileRowView: View {
     let file: ChangedFile
     let showsDirectory: Bool
+    let isSelected: Bool
 
     var body: some View {
         let path = file.path as NSString
         let directory = path.deletingLastPathComponent
 
         HStack(spacing: 8) {
-            Image(systemName: "doc.text")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
+            RepositoryFileIcon(path: file.path, isSelected: isSelected)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(path.lastPathComponent)

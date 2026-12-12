@@ -47,9 +47,12 @@ struct DiffRendererView: View {
         VStack(alignment: .leading, spacing: 0) {
             if presentation == .card {
                 HStack {
-                    Text(file.path)
-                        .appFont(.headline)
-                        .padding()
+                    HStack(spacing: 8) {
+                        RepositoryFileIcon(path: file.path)
+                        Text(file.path)
+                            .appFont(.headline)
+                    }
+                    .padding()
                     Spacer()
                     if diff.isNewFile {
                         Text("New File")
