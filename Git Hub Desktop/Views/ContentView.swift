@@ -39,8 +39,8 @@ struct ContentView: View {
         }
         .sheet(item: $coordinator.activeSheet) { sheet in
             switch sheet {
-            case .clone:
-                CloneModal(viewModel: coordinator.viewModel, coordinator: coordinator)
+            case .clone(let initialURL):
+                CloneModal(viewModel: coordinator.viewModel, coordinator: coordinator, initialURL: initialURL)
             case .addRepo:
                 AddRepoModal(viewModel: coordinator.viewModel, coordinator: coordinator)
             case .newBranch(let repo):

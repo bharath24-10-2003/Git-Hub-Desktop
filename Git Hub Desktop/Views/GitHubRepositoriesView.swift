@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct GitHubRepositoriesView: View {
+    let coordinator: AppCoordinator
+
     private enum Scope: String, CaseIterable {
         case library = "Your Access"
         case search = "Search GitHub"
@@ -24,6 +26,7 @@ struct GitHubRepositoriesView: View {
 
     @State private var scope: Scope = .library
     @State private var selection: Int64?
+    @State private var inspectedRepository: GitHubRepositorySummary?
     @State private var library: GitHubRepositoryService.Library?
     @State private var libraryAttempt = UUID()
     @State private var libraryLoading = true
@@ -61,8 +64,30 @@ struct GitHubRepositoriesView: View {
     private var isLoading: Bool { scope == .library ? libraryLoading : searchLoading }
 
     var body: some View {
+        RepositoryPageStack(selection: $inspectedRepository, title: \.name) {
+            browser
+        } detail: { repository in
+            GitHubRepositoryOverview(repository: repository, coordinator: coordinator)
+                .id(repository.id)
+        }
+        .onChange(of: scope) { selection = nil }
+        .onChange(of: githubQuery) {
+            guard githubQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            searchRequest = nil
+            searchResults = nil
+            searchLoading = false
+            searchError = nil
+            if scope == .search { selection = nil }
+        }
+        .task(id: libraryAttempt) { await loadLibrary() }
+        .task(id: searchRequest) {
+            if let searchRequest { await loadSearch(searchRequest) }
+        }
+    }
+
+    private var browser: some View {
         let displayedRows = rows
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
                 header(selected: displayedRows.first { $0.id == selection })
                 controls
@@ -87,12 +112,20 @@ struct GitHubRepositoriesView: View {
                         .alignmentGuide(.listRowSeparatorTrailing) { $0[.trailing] }
                         .listRowSeparator(repository.id == displayedRows.last?.id ? .hidden : .visible, edges: .bottom)
                         .listRowSeparatorTint(Color.primary.opacity(contrast == .increased ? 0.58 : 0.24), edges: .bottom)
-                        .contextMenu {
-                            Button("Open on GitHub", systemImage: "arrow.up.right") { openURL(repository.webURL) }
-                        }
                 }
                 .listStyle(.inset)
                 .accessibilityLabel("GitHub Repositories")
+                .contextMenu(forSelectionType: Int64.self) { ids in
+                    if let repository = displayedRows.first(where: { ids.contains($0.id) }) {
+                        Button("View Repository", systemImage: "folder") { inspectedRepository = repository }
+                        Button("Open on GitHub", systemImage: "arrow.up.right") { openURL(repository.webURL) }
+                    }
+                } primaryAction: { ids in
+                    if let repository = displayedRows.first(where: { ids.contains($0.id) }) {
+                        selection = repository.id
+                        inspectedRepository = repository
+                    }
+                }
 
                 Divider()
                 footer(count: displayedRows.count)
@@ -101,19 +134,6 @@ struct GitHubRepositoriesView: View {
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(nsColor: .windowBackgroundColor))
         .buttonBorderShape(.capsule)
-        .onChange(of: scope) { selection = nil }
-        .onChange(of: githubQuery) {
-            guard githubQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            searchRequest = nil
-            searchResults = nil
-            searchLoading = false
-            searchError = nil
-            if scope == .search { selection = nil }
-        }
-        .task(id: libraryAttempt) { await loadLibrary() }
-        .task(id: searchRequest) {
-            if let searchRequest { await loadSearch(searchRequest) }
-        }
     }
 
     private func header(selected: GitHubRepositorySummary?) -> some View {
@@ -146,7 +166,8 @@ struct GitHubRepositoriesView: View {
     private func headerActions(selected: GitHubRepositorySummary?) -> some View {
         HStack(spacing: 8) {
             if let selected {
-                Button("Open on GitHub", systemImage: "arrow.up.right") { openURL(selected.webURL) }
+                Button("View Repository", systemImage: "folder") { inspectedRepository = selected }
+                    .buttonStyle(.borderedProminent)
             }
 
             Button("Refresh Repositories", systemImage: "arrow.clockwise", action: retry)

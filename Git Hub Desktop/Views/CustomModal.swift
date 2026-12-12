@@ -11,10 +11,18 @@ struct CloneModal: View {
     
     let viewModel: MainViewModel
     let coordinator: AppCoordinator
+    let initialURL: String?
     
     @State private var url: String = ""
     @State private var path: String = ""
     @State private var error: String?
+
+    init(viewModel: MainViewModel, coordinator: AppCoordinator, initialURL: String? = nil) {
+        self.viewModel = viewModel
+        self.coordinator = coordinator
+        self.initialURL = initialURL
+        _url = State(initialValue: initialURL ?? "")
+    }
     
     var body: some View {
         VStack (alignment:.leading) {
@@ -69,11 +77,19 @@ struct CloneModal: View {
                         coordinator.dismissSheet()
                     }
                     ProminentBaseButton(title: "Clone Repository") {
-                        guard !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                        self.error = nil
+                        let source = url.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let destination = path.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !source.isEmpty, !destination.isEmpty, !viewModel.isCloning else { return }
+                        error = nil
                         Task {
-                            await viewModel.cloneRepo(url: url, destinationPath: path)
-                            coordinator.dismissSheet()
+                            let result = await viewModel.cloneRepo(
+                                url: source, destinationPath: destination, useGitHubCLIAuthentication: initialURL != nil
+                            )
+                            if result?.isSuccess == true {
+                                coordinator.dismissSheet()
+                            } else {
+                                error = viewModel.errorMessage ?? "Couldn’t clone the repository."
+                            }
                         }
                     }
                 }
@@ -82,6 +98,7 @@ struct CloneModal: View {
         }
         .frame(width: 500)
         .padding()
+        .interactiveDismissDisabled(viewModel.isCloning)
     }
 }
 

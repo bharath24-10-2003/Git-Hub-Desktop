@@ -9,7 +9,7 @@ import Foundation
 import SwiftUI
 
 enum AppSheet: Identifiable, Equatable {
-    case clone
+    case clone(initialURL: String?)
     case addRepo
     case newBranch(Repo)
     case pullBranch(Repo)
@@ -48,8 +48,8 @@ final class AppCoordinator {
         self.viewModel = viewModel
     }
     
-    func presentClone() {
-        activeSheet = .clone
+    func presentClone(initialURL: String? = nil) {
+        activeSheet = .clone(initialURL: initialURL)
     }
     
     func presentAddRepo() {

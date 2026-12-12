@@ -44,7 +44,7 @@ struct PullRequestDescriptionPane: View {
                             .font(.system(size: proseSize))
                             .foregroundStyle(.secondary)
                     } else {
-                        PullRequestMarkdown(text: pr.body)
+                        GitHubMarkdown(text: pr.body)
                     }
                 }
                 .padding(16)
@@ -121,12 +121,14 @@ struct PullRequestDescriptionPane: View {
 
 }
 
-struct PullRequestMarkdown: View {
+struct GitHubMarkdown: View {
     let text: String
+    var baseURL: URL? = nil
+    var imageBaseURL: URL? = nil
     @ScaledMetric(relativeTo: .body) private var proseSize = 15.0
 
     var body: some View {
-        Markdown(renderableMarkdown(text))
+        Markdown(renderableMarkdown(text), baseURL: baseURL, imageBaseURL: imageBaseURL)
             .markdownTheme(.docC)
             .markdownBlockStyle(\.heading1) { heading in
                 heading.label

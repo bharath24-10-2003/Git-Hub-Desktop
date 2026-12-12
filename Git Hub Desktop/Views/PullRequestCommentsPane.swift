@@ -279,7 +279,7 @@ struct PullRequestCommentsPane: View {
 
                 if let body = item.body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     PullRequestSectionRule()
-                    PullRequestMarkdown(text: body)
+                    GitHubMarkdown(text: body)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 14)
                 }

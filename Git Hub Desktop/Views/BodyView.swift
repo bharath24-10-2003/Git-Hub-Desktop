@@ -18,7 +18,7 @@ struct BodyView: View {
         Group {
             switch (section, repo) {
             case (.repositories, _):
-                GitHubRepositoriesView()
+                GitHubRepositoriesView(coordinator: coordinator)
             case (.changes, let repo?):
                 ChangesView(repo: repo, viewModel: viewModel, coordinator: coordinator)
             case (.history, let repo?):

@@ -41,6 +41,18 @@ nonisolated struct GitHubRepositorySummary: Decodable, Identifiable, Sendable {
             language?.localizedStandardContains(query) == true ||
             topics?.contains { $0.localizedStandardContains(query) } == true
     }
+
+    func matches(remoteURL: String) -> Bool {
+        let remote = remoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let address = remote.hasPrefix("git@github.com:")
+            ? "ssh://git@github.com/\(remote.dropFirst("git@github.com:".count))"
+            : remote
+        guard let url = URL(string: address),
+              let host = url.host?.lowercased(), host == "github.com" || host == "ssh.github.com" else { return false }
+        var path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if path.lowercased().hasSuffix(".git") { path.removeLast(4) }
+        return path.caseInsensitiveCompare(fullName) == .orderedSame
+    }
 }
 
 nonisolated struct GitHubRepositoryService: Sendable {
@@ -49,6 +61,115 @@ nonisolated struct GitHubRepositoryService: Sendable {
     struct Library: Sendable {
         let account: String
         let repositories: [GitHubRepositorySummary]
+    }
+
+    struct Details: Decodable, Sendable {
+        struct License: Decodable, Sendable { let name: String }
+
+        let summary: GitHubRepositorySummary
+        let defaultBranch: String?
+        let httpsCloneURL: String?
+        let sshCloneURL: String?
+        let homepage: String?
+        let license: License?
+
+        private enum CodingKeys: String, CodingKey {
+            case defaultBranch = "default_branch"
+            case httpsCloneURL = "clone_url"
+            case sshCloneURL = "ssh_url"
+            case homepage, license
+        }
+
+        init(from decoder: any Decoder) throws {
+            summary = try GitHubRepositorySummary(from: decoder)
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            defaultBranch = try values.decodeIfPresent(String.self, forKey: .defaultBranch)
+            httpsCloneURL = try values.decodeIfPresent(String.self, forKey: .httpsCloneURL)
+            sshCloneURL = try values.decodeIfPresent(String.self, forKey: .sshCloneURL)
+            homepage = try values.decodeIfPresent(String.self, forKey: .homepage)
+            license = try values.decodeIfPresent(License.self, forKey: .license)
+        }
+    }
+
+    struct Readme: Sendable {
+        let text: String
+        let name: String
+        let webURL: URL
+        let downloadURL: URL?
+
+        var isMarkdown: Bool {
+            ["md", "markdown", "mdown", "mkd", "mkdn"].contains((name as NSString).pathExtension.lowercased())
+        }
+
+        var imageBaseURL: URL? {
+            guard let downloadURL, var components = URLComponents(url: downloadURL, resolvingAgainstBaseURL: false) else { return nil }
+            components.query = nil
+            components.fragment = nil
+            return components.url?.deletingLastPathComponent()
+        }
+    }
+
+    struct Release: Decodable, Sendable {
+        let name: String?
+        let tag: String
+        let webURL: URL
+        let publishedAt: Date?
+
+        var title: String { name.flatMap { $0.isEmpty ? nil : $0 } ?? tag }
+
+        private enum CodingKeys: String, CodingKey {
+            case name
+            case tag = "tag_name"
+            case webURL = "html_url"
+            case publishedAt = "published_at"
+        }
+    }
+
+    struct Branch: Decodable, Identifiable, Equatable, Sendable {
+        struct Commit: Decodable, Equatable, Sendable { let sha: String }
+
+        let name: String
+        let commit: Commit
+
+        var id: String { name }
+    }
+
+    struct Directory: Decodable, Sendable {
+        struct Entry: Decodable, Hashable, Identifiable, Sendable {
+            let path: String
+            let mode: String
+            let sha: String
+            let size: Int?
+
+            var id: String { path }
+            var isFolder: Bool { mode == "040000" }
+            var isSymlink: Bool { mode == "120000" }
+            var isSubmodule: Bool { mode == "160000" }
+        }
+
+        let entries: [Entry]
+        let truncated: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case entries = "tree"
+            case truncated
+        }
+
+        init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            truncated = try values.decode(Bool.self, forKey: .truncated)
+            entries = try values.decode([Entry].self, forKey: .entries).sorted { lhs, rhs in
+                if lhs.isFolder != rhs.isFolder { return lhs.isFolder }
+                return lhs.path.localizedStandardCompare(rhs.path) == .orderedAscending
+            }
+        }
+    }
+
+    enum FilePreview: Sendable {
+        case text(String)
+        case unavailable(String)
+
+        static let byteLimit = 256 * 1024
     }
 
     struct SearchPage: Decodable, Sendable {
@@ -89,6 +210,103 @@ nonisolated struct GitHubRepositoryService: Sendable {
         ])
     }
 
+    func details(for repository: GitHubRepositorySummary) async throws -> Details {
+        try await get("repos/\(repository.fullName)")
+    }
+
+    func readme(for repository: GitHubRepositorySummary) async throws -> Readme? {
+        struct File: Decodable {
+            let content: String
+            let encoding: String
+            let name: String
+            let webURL: URL
+            let downloadURL: URL?
+
+            enum CodingKeys: String, CodingKey {
+                case content, encoding, name
+                case webURL = "html_url"
+                case downloadURL = "download_url"
+            }
+        }
+
+        do {
+            let file: File = try await get("repos/\(repository.fullName)/readme", arguments: ["-H", "Accept: application/vnd.github.object+json"])
+            guard file.encoding == "base64",
+                  let data = Data(base64Encoded: file.content, options: .ignoreUnknownCharacters),
+                  let text = String(data: data, encoding: .utf8) else {
+                throw GitHubRepositoryError.requestFailed("This README format can be viewed on GitHub.")
+            }
+            return Readme(text: text, name: file.name, webURL: file.webURL, downloadURL: file.downloadURL)
+        } catch GitHubRepositoryError.notFound {
+            return nil
+        }
+    }
+
+    func latestRelease(for repository: GitHubRepositorySummary) async throws -> Release? {
+        do {
+            return try await get("repos/\(repository.fullName)/releases/latest")
+        } catch GitHubRepositoryError.notFound {
+            return nil
+        }
+    }
+
+    func branches(for repository: GitHubRepositorySummary) async throws -> [Branch] {
+        let pages: [[Branch]] = try await get(
+            "repos/\(repository.fullName)/branches?per_page=100", arguments: ["--paginate", "--slurp"]
+        )
+        var seen = Set<String>()
+        return pages.joined().filter { seen.insert($0.name).inserted }
+    }
+
+    func branch(named name: String, in repository: GitHubRepositorySummary) async throws -> Branch? {
+        // A slash in a branch name belongs to the ref, not to the API route.
+        let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        guard let ref = name.addingPercentEncoding(withAllowedCharacters: unreserved) else { return nil }
+        do {
+            return try await get("repos/\(repository.fullName)/branches/\(ref)")
+        } catch GitHubRepositoryError.notFound {
+            return nil
+        }
+    }
+
+    func directory(at sha: String, in repository: GitHubRepositorySummary) async throws -> Directory {
+        try await get("repos/\(repository.fullName)/git/trees/\(sha)")
+    }
+
+    func preview(_ entry: Directory.Entry, in repository: GitHubRepositorySummary) async throws -> FilePreview {
+        struct Blob: Decodable {
+            let content: String
+            let encoding: String
+        }
+
+        if entry.isSubmodule { return .unavailable("This is a submodule. Open it on GitHub to follow its repository link.") }
+        if let size = entry.size, size > FilePreview.byteLimit {
+            return .unavailable("This file exceeds the 256 KB preview limit.")
+        }
+
+        let blob: Blob = try await get("repos/\(repository.fullName)/git/blobs/\(entry.sha)")
+        guard blob.encoding == "base64",
+              let bytes = Data(base64Encoded: blob.content, options: .ignoreUnknownCharacters) else {
+            return .unavailable("This file format can be viewed on GitHub.")
+        }
+        guard bytes.count <= FilePreview.byteLimit else { return .unavailable("This file exceeds the 256 KB preview limit.") }
+
+        let encoding: String.Encoding = bytes.starts(with: [0xFF, 0xFE]) || bytes.starts(with: [0xFE, 0xFF]) ? .utf16 : .utf8
+        guard let text = String(data: bytes, encoding: encoding),
+              !text.unicodeScalars.contains(where: { $0.value < 32 && ![9, 10, 12, 13].contains($0.value) }) else {
+            return .unavailable("Binary files can be opened on GitHub.")
+        }
+        if text.hasPrefix("version https://git-lfs.github.com/spec/v1\n"), text.contains("\noid sha256:") {
+            return .unavailable("This file is stored with Git LFS. Open it on GitHub to view the file.")
+        }
+        return .text(text)
+    }
+
+    func prefersSSH() async -> Bool {
+        guard let result = try? await cli.run(["config", "get", "git_protocol", "--host", "github.com"]), result.isSuccess else { return false }
+        return result.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines) == "ssh"
+    }
+
     private func get<Value: Decodable>(_ resource: String, arguments: [String] = []) async throws -> Value {
         let result = try await cli.run(["api", "--hostname", "github.com", "--method", "GET", resource] + arguments)
         try Task.checkCancellation()
@@ -98,6 +316,7 @@ nonisolated struct GitHubRepositoryService: Sendable {
             if result.output.localizedStandardContains("gh auth login") || message.contains("HTTP 401") {
                 throw GitHubRepositoryError.signInRequired
             }
+            if message.contains("HTTP 404") { throw GitHubRepositoryError.notFound }
             throw GitHubRepositoryError.requestFailed(message)
         }
 
@@ -112,12 +331,12 @@ nonisolated struct GitHubRepositoryService: Sendable {
 }
 
 nonisolated enum GitHubRepositoryError: LocalizedError {
-    case cliUnavailable, signInRequired, requestFailed(String)
+    case cliUnavailable, signInRequired, notFound, requestFailed(String)
 
     var needsSettings: Bool {
         switch self {
         case .cliUnavailable, .signInRequired: true
-        case .requestFailed: false
+        case .notFound, .requestFailed: false
         }
     }
 
@@ -125,6 +344,7 @@ nonisolated enum GitHubRepositoryError: LocalizedError {
         switch self {
         case .cliUnavailable: "Install GitHub CLI to browse repositories."
         case .signInRequired: "Sign in to GitHub CLI in Settings, then try again."
+        case .notFound: "GitHub couldn’t find this resource."
         case .requestFailed(let message): message.isEmpty ? "GitHub couldn’t complete the request." : message
         }
     }

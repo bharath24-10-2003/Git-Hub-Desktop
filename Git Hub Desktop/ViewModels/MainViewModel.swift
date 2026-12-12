@@ -278,7 +278,7 @@ class MainViewModel {
     }
     
     @discardableResult
-    func cloneRepo(url: String, destinationPath: String) async -> GitResult? {
+    func cloneRepo(url: String, destinationPath: String, useGitHubCLIAuthentication: Bool = false) async -> GitResult? {
         self.isCloning = true
         self.errorMessage = nil
         
@@ -294,7 +294,7 @@ class MainViewModel {
                 finalPath = pathURL.appendingPathComponent(repoName).path
             }
             
-            let result = try await service.clone(url: url, to: finalPath)
+            let result = try await service.clone(url: url, to: finalPath, useGitHubCLIAuthentication: useGitHubCLIAuthentication)
             
             if !result.isSuccess {
                 self.errorMessage = extractErrorMessage(from: result)

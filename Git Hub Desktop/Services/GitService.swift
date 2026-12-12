@@ -245,8 +245,18 @@ extension GitService {
 
     // Clone
     @discardableResult
-    func clone(url: String, to path: String, onOutput: (@Sendable (String) -> Void)? = nil, onError: (@Sendable (String) -> Void)? = nil) async throws -> GitResult {
-        try await run(["clone", url, path], onOutput: onOutput, onError: onError)
+    func clone(
+        url: String, to path: String, useGitHubCLIAuthentication: Bool = false,
+        onOutput: (@Sendable (String) -> Void)? = nil, onError: (@Sendable (String) -> Void)? = nil
+    ) async throws -> GitResult {
+        let clone = ["clone", "--progress", "--", url, path]
+        let source = URL(string: url)
+        guard useGitHubCLIAuthentication, source?.scheme == "https", source?.host?.lowercased() == "github.com" else {
+            return try await run(clone, onOutput: onOutput, onError: onError)
+        }
+
+        let credentials = ["-c", "credential.https://github.com.helper=", "-c", "credential.https://github.com.helper=!gh auth git-credential"]
+        return try await run(credentials + clone, onOutput: onOutput, onError: onError)
     }
     
     // Status
