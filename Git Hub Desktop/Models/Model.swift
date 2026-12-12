@@ -63,7 +63,6 @@ enum RepoSection: String, CaseIterable, Identifiable {
     case branches
     case stashes
     case pullRequests
-    case actions
     case releases
     case repositories
 
@@ -93,8 +92,6 @@ enum RepoSection: String, CaseIterable, Identifiable {
             return "Stashes"
         case .pullRequests:
             return "Pull Requests"
-        case .actions:
-            return "Actions"
         case .releases:
             return "Releases"
         case .repositories:
@@ -106,7 +103,7 @@ enum RepoSection: String, CaseIterable, Identifiable {
         switch self {
         case .changes, .history, .branches, .stashes:
             return .git
-        case .pullRequests, .actions, .releases, .repositories:
+        case .pullRequests, .releases, .repositories:
             return .github
         }
     }
@@ -123,8 +120,6 @@ enum RepoSection: String, CaseIterable, Identifiable {
             return "archivebox"
         case .pullRequests:
             return "pull-request"
-        case .actions:
-            return "play.circle"
         case .releases:
             return "tag"
         case .repositories:

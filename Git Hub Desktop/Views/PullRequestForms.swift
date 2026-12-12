@@ -336,7 +336,6 @@ private struct PullRequestBranchField: View {
 
     @State private var showsBranches = false
     @State private var search = ""
-    @FocusState private var searchFocused: Bool
 
     private var matches: [String] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -366,9 +365,8 @@ private struct PullRequestBranchField: View {
 
     private var branchPicker: some View {
         VStack(spacing: 0) {
-            TextField("Search \(title)", text: $search, prompt: Text("Search branches"))
-                .textFieldStyle(.roundedBorder)
-                .focused($searchFocused)
+            CustomTextField(url: $search, imageName: "magnifyingglass", placeholder: "Search branches", autofocus: true)
+                .accessibilityLabel("Search \(title)")
                 .padding(10)
                 .onSubmit {
                     if let first = matches.first { choose(first) }
@@ -397,7 +395,6 @@ private struct PullRequestBranchField: View {
             }
         }
         .frame(width: 365, height: 300)
-        .task { searchFocused = true }
     }
 
     private func choose(_ name: String) {
@@ -509,8 +506,11 @@ struct PullRequestReviewersSheet: View {
             .pickerStyle(.segmented)
             .disabled(saving)
             HStack {
-                TextField(isTeam ? "Team slug" : "GitHub username", text: $reviewer)
-                    .textFieldStyle(.roundedBorder)
+                CustomTextField(
+                    url: $reviewer,
+                    imageName: isTeam ? "person.2" : "magnifyingglass",
+                    placeholder: isTeam ? "Team slug" : "GitHub username"
+                )
                     .disabled(saving)
                 Button("Request Review") { Task { await update(reviewerKey, team: isTeam, request: true) } }
                     .buttonStyle(.borderedProminent)

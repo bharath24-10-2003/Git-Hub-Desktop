@@ -371,8 +371,7 @@ private struct PullRequestFileBrowser: View {
                 PullRequestChangeCounts(additions: additions, deletions: deletions)
             }
             .padding([.top, .horizontal], 10)
-            TextField("Filter changed files", text: $search)
-                .textFieldStyle(.roundedBorder)
+            CustomTextField(url: $search, imageName: "magnifyingglass", placeholder: "Filter changed files")
                 .padding(10)
 
             if visible.isEmpty {

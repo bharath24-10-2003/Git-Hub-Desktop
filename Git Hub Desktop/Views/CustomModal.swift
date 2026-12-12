@@ -194,13 +194,16 @@ struct AddRepoModal: View {
 }
 
 struct CustomTextField: View {
-    
     @Binding var url: String
-    @State var imageName: String = ""
-    @State var placeholder: String = ""
-    
+    var imageName = ""
+    var placeholder = ""
+    var autofocus = false
+
+    @FocusState private var isFocused: Bool
+
     var body: some View {
         TextField(placeholder, text: $url)
+            .focused($isFocused)
             .padding(12)
             .padding(.leading, 30)
             .background(
@@ -208,6 +211,7 @@ struct CustomTextField: View {
             )
             .textFieldStyle(.plain)
             .appFont(.body)
+            .task { if autofocus { isFocused = true } }
     }
     
     var background: some View {
@@ -216,6 +220,7 @@ struct CustomTextField: View {
             Image(systemName: imageName)
                 .padding(.leading, 15)
                 .opacity(0.7)
+                .accessibilityHidden(true)
             
             RoundedRectangle(cornerRadius: 10)
                 .stroke(Color.gray.opacity(0.5), lineWidth: 1)

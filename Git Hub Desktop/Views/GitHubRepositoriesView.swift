@@ -1,0 +1,402 @@
+import SwiftUI
+
+struct GitHubRepositoriesView: View {
+    private enum Scope: String, CaseIterable {
+        case library = "Your Access"
+        case search = "Search GitHub"
+    }
+
+    private struct SearchRequest: Equatable {
+        let id = UUID()
+        let query: String
+        let page: Int
+    }
+
+    private struct SearchResults {
+        let repositories: [GitHubRepositorySummary]
+        let totalCount: Int
+        let incomplete: Bool
+        let nextPage: Int?
+    }
+
+    @Environment(\.openURL) private var openURL
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    @State private var scope: Scope = .library
+    @State private var selection: Int64?
+    @State private var library: GitHubRepositoryService.Library?
+    @State private var libraryAttempt = UUID()
+    @State private var libraryLoading = true
+    @State private var libraryError: GitHubRepositoryError?
+    @State private var libraryQuery = ""
+    @State private var owner: String?
+    @State private var visibility: GitHubRepositoryVisibility?
+
+    @State private var githubQuery = ""
+    @State private var searchRequest: SearchRequest?
+    @State private var searchResults: SearchResults?
+    @State private var searchLoading = false
+    @State private var searchError: GitHubRepositoryError?
+
+    private let service = GitHubRepositoryService()
+
+    private var rows: [GitHubRepositorySummary] {
+        if scope == .search { return searchResults?.repositories ?? [] }
+        let query = libraryQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (library?.repositories ?? []).filter { repository in
+            (owner == nil || owner == repository.owner) &&
+                (visibility == nil || visibility == repository.displayVisibility) &&
+                (query.isEmpty || repository.matches(query))
+        }
+    }
+
+    private var ownerOptions: [String] {
+        guard let library else { return [] }
+        return Set(library.repositories.map(\.owner))
+            .subtracting([library.account])
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private var activeError: GitHubRepositoryError? { scope == .library ? libraryError : searchError }
+    private var isLoading: Bool { scope == .library ? libraryLoading : searchLoading }
+
+    var body: some View {
+        let displayedRows = rows
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 14) {
+                header(selected: displayedRows.first { $0.id == selection })
+                controls
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+
+            if displayedRows.isEmpty {
+                emptyState
+                    .fixedSize(horizontal: false, vertical: false)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 24)
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
+            } else {
+                List(displayedRows, selection: $selection) { repository in
+                    row(repository)
+                        .tag(repository.id)
+                        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+                        .alignmentGuide(.listRowSeparatorTrailing) { $0[.trailing] }
+                        .listRowSeparator(repository.id == displayedRows.last?.id ? .hidden : .visible, edges: .bottom)
+                        .listRowSeparatorTint(Color.primary.opacity(contrast == .increased ? 0.58 : 0.24), edges: .bottom)
+                        .contextMenu {
+                            Button("Open on GitHub", systemImage: "arrow.up.right") { openURL(repository.webURL) }
+                        }
+                }
+                .listStyle(.inset)
+                .accessibilityLabel("GitHub Repositories")
+
+                Divider()
+                footer(count: displayedRows.count)
+            }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .buttonBorderShape(.capsule)
+        .onChange(of: scope) { selection = nil }
+        .onChange(of: githubQuery) {
+            guard githubQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            searchRequest = nil
+            searchResults = nil
+            searchLoading = false
+            searchError = nil
+            if scope == .search { selection = nil }
+        }
+        .task(id: libraryAttempt) { await loadLibrary() }
+        .task(id: searchRequest) {
+            if let searchRequest { await loadSearch(searchRequest) }
+        }
+    }
+
+    private func header(selected: GitHubRepositorySummary?) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                heading.fixedSize()
+                Spacer(minLength: 8)
+                headerActions(selected: selected).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                heading
+                headerActions(selected: selected)
+            }
+        }
+    }
+
+    private var heading: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Repositories")
+                .appFont(.largeTitle, weight: .bold)
+                .accessibilityAddTraits(.isHeader)
+            if let library {
+                Label("@\(library.account)", systemImage: "person.crop.circle")
+                    .appFont(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func headerActions(selected: GitHubRepositorySummary?) -> some View {
+        HStack(spacing: 8) {
+            if let selected {
+                Button("Open on GitHub", systemImage: "arrow.up.right") { openURL(selected.webURL) }
+            }
+
+            Button("Refresh Repositories", systemImage: "arrow.clockwise", action: retry)
+                .labelStyle(.iconOnly)
+                .help("Refresh Repositories")
+                .disabled(isLoading || (scope == .search && searchRequest == nil))
+                .keyboardShortcut("r", modifiers: .command)
+        }
+        .controlSize(.large)
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("Repository Scope", selection: $scope) {
+                ForEach(Scope.allCases, id: \.self) { scope in Text(scope.rawValue).tag(scope) }
+            }
+            .workspaceTabPickerStyle()
+            .labelsHidden()
+            .frame(maxWidth: 320, alignment: .leading)
+
+            if scope == .library {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        searchField("Filter accessible repositories", text: $libraryQuery)
+                            .frame(minWidth: 220)
+                        filters.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        searchField("Filter accessible repositories", text: $libraryQuery)
+                        filters
+                    }
+                }
+            } else {
+                HStack(spacing: 10) {
+                    searchField("Search by name or GitHub query", text: $githubQuery)
+                    Button("Search", action: submitSearch)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(githubQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .controlSize(.large)
+    }
+
+    private func searchField(_ label: String, text: Binding<String>) -> some View {
+        CustomTextField(url: text, imageName: "magnifyingglass", placeholder: label)
+            .onSubmit { if scope == .search { submitSearch() } }
+            .onKeyPress(.escape) {
+                guard !text.wrappedValue.isEmpty else { return .ignored }
+                text.wrappedValue = ""
+                return .handled
+            }
+    }
+
+    private var filters: some View {
+        HStack(spacing: 8) {
+            Picker("Owner", selection: $owner) {
+                Text("All owners").tag(nil as String?)
+                if let account = library?.account {
+                    Text("Owned by me").tag(Optional(account))
+                }
+                ForEach(ownerOptions, id: \.self) { Text($0).tag(Optional($0)) }
+            }
+            .accessibilityLabel("Repository owner")
+
+            Picker("Visibility", selection: $visibility) {
+                Text("Any visibility").tag(nil as GitHubRepositoryVisibility?)
+                ForEach(GitHubRepositoryVisibility.allCases, id: \.self) { choice in
+                    Text(choice.title).tag(Optional(choice))
+                }
+            }
+            .accessibilityLabel("Repository visibility")
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+    }
+
+    private func row(_ repository: GitHubRepositorySummary) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(repository.name)
+                    .appFont(.headline, weight: .semibold)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                Label(repository.displayVisibility.title, systemImage: repository.displayVisibility == .public ? "globe" : "lock")
+                    .appFont(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+
+            Text(repositoryMetadata(repository))
+                .appFont(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            if let summary = repository.summary, !summary.isEmpty {
+                Text(summary)
+                    .appFont(.callout)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+        .help(repository.fullName)
+    }
+
+    private func repositoryMetadata(_ repository: GitHubRepositorySummary) -> String {
+        [repository.owner, repository.language, repository.archived ? "Archived" : nil, repository.fork ? "Fork" : nil,
+         repository.pushedAt.map { "Pushed \($0.formatted(date: .abbreviated, time: .omitted))" }]
+            .compactMap { $0 }
+            .joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        if isLoading {
+            ProgressView(scope == .library ? "Loading repositories…" : "Searching GitHub…")
+        } else if let error = activeError {
+            ContentUnavailableView {
+                Label("Couldn’t Load Repositories", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(error.localizedDescription).textSelection(.enabled)
+            } actions: {
+                Button("Try Again", action: retry)
+                if error.needsSettings { SettingsLink { Text("Open Settings") } }
+            }
+        } else if scope == .search && searchRequest == nil {
+            ContentUnavailableView("Search by name or use a qualifier like org:apple.", systemImage: "magnifyingglass")
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        } else if scope == .library && library?.repositories.isEmpty == true {
+            ContentUnavailableView("No Accessible Repositories", systemImage: "folder")
+        } else if scope == .search && searchResults?.incomplete == true {
+            ContentUnavailableView {
+                Label("Search Is Incomplete", systemImage: "magnifyingglass")
+            } description: {
+                Text("GitHub returned a partial result. Try again or narrow your search.")
+            } actions: {
+                Button("Try Again", action: retry)
+            }
+        } else if scope == .search {
+            ContentUnavailableView {
+                Label("No Matching Repositories", systemImage: "magnifyingglass")
+            } description: {
+                Text("Try a different repository name or remove a search qualifier.")
+            }
+        } else {
+            ContentUnavailableView("No Matching Repositories", systemImage: "magnifyingglass")
+        }
+    }
+
+    private func footer(count: Int) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if let error = activeError {
+                Text(error.localizedDescription)
+                    .appFont(.callout)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            HStack {
+                Text(resultsSummary(count: count))
+                    .appFont(.callout)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                if isLoading {
+                    ProgressView().controlSize(.small).accessibilityLabel("Loading repositories")
+                } else if activeError != nil {
+                    Button("Try Again", action: retry)
+                } else if scope == .search, let page = searchResults?.nextPage, let query = searchRequest?.query {
+                    Button("Load More") { startSearch(query, page: page) }
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func resultsSummary(count: Int) -> String {
+        guard scope == .search, let result = searchResults else {
+            return count == 1 ? "1 repository" : "\(count.formatted()) repositories"
+        }
+        let available = min(result.totalCount, GitHubRepositoryService.SearchPage.resultLimit)
+        if result.incomplete { return "\(count.formatted()) loaded · Partial results from GitHub" }
+        if available < result.totalCount { return "\(count.formatted()) loaded · GitHub shows the first \(available.formatted()) matches" }
+        return "\(count.formatted()) of \(max(count, available).formatted()) results"
+    }
+
+    private func retry() {
+        if scope == .library {
+            libraryAttempt = UUID()
+        } else if let request = searchRequest {
+            startSearch(request.query, page: searchError == nil ? 1 : request.page)
+        }
+    }
+
+    private func submitSearch() {
+        let query = githubQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return }
+        startSearch(query, page: 1)
+    }
+
+    private func startSearch(_ query: String, page: Int) {
+        if page == 1 {
+            if searchRequest?.query != query { searchResults = nil }
+            selection = nil
+        }
+        searchError = nil
+        searchLoading = true
+        searchRequest = SearchRequest(query: query, page: page)
+    }
+
+    private func loadLibrary() async {
+        libraryLoading = true
+        libraryError = nil
+        defer { if !Task.isCancelled { libraryLoading = false } }
+        do {
+            let loaded = try await service.library()
+            guard !Task.isCancelled else { return }
+            if library?.account != loaded.account || !loaded.repositories.contains(where: { $0.owner == owner }) {
+                owner = nil
+            }
+            library = loaded
+        } catch {
+            guard !Task.isCancelled else { return }
+            let problem = error as? GitHubRepositoryError ?? .requestFailed(error.localizedDescription)
+            if problem.needsSettings { library = nil }
+            libraryError = problem
+        }
+    }
+
+    private func loadSearch(_ request: SearchRequest) async {
+        defer { if searchRequest == request && !Task.isCancelled { searchLoading = false } }
+        do {
+            let page = try await service.search(request.query, page: request.page)
+            guard searchRequest == request, !Task.isCancelled else { return }
+            let prior = request.page == 1 ? [] : searchResults?.repositories ?? []
+            var seen = Set(prior.map(\.id))
+            let combined = prior + page.repositories.filter { seen.insert($0.id).inserted }
+            searchResults = SearchResults(
+                repositories: combined,
+                totalCount: page.totalCount,
+                incomplete: page.incomplete || (request.page > 1 && searchResults?.incomplete == true),
+                nextPage: page.nextPage(after: request.page)
+            )
+        } catch {
+            guard searchRequest == request, !Task.isCancelled else { return }
+            let problem = error as? GitHubRepositoryError ?? .requestFailed(error.localizedDescription)
+            if problem.needsSettings { searchResults = nil }
+            searchError = problem
+        }
+    }
+}

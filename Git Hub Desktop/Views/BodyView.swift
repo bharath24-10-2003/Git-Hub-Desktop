@@ -16,29 +16,27 @@ struct BodyView: View {
     
     var body: some View {
         Group {
-            if let repo = repo {
-                switch section {
-                case .changes:
-                    ChangesView(repo: repo, viewModel: viewModel, coordinator: coordinator)
-                case .history:
-                    HistoryView(repo: repo, viewModel: viewModel, coordinator: coordinator)
-                case .branches:
-                    BranchesView(repo: repo, viewModel: viewModel, selectedSection: $section, coordinator: coordinator)
-                case .stashes:
-                    StashesView(repo: repo, viewModel: viewModel, coordinator: coordinator)
-                case .releases:
-                    GitHubReleasesView(repo: repo)
-                case .pullRequests:
-                    GitHubPullRequestsView(
-                        repo: repo,
-                        currentBranch: viewModel.currentBranch,
-                        remoteBranches: viewModel.remoteBranches
-                    )
-                    .id(repo.path)
-                case .actions, .repositories:
-                    GitHubSectionPlaceholder(section: section)
-                }
-            } else {
+            switch (section, repo) {
+            case (.repositories, _):
+                GitHubRepositoriesView()
+            case (.changes, let repo?):
+                ChangesView(repo: repo, viewModel: viewModel, coordinator: coordinator)
+            case (.history, let repo?):
+                HistoryView(repo: repo, viewModel: viewModel, coordinator: coordinator)
+            case (.branches, let repo?):
+                BranchesView(repo: repo, viewModel: viewModel, selectedSection: $section, coordinator: coordinator)
+            case (.stashes, let repo?):
+                StashesView(repo: repo, viewModel: viewModel, coordinator: coordinator)
+            case (.releases, let repo?):
+                GitHubReleasesView(repo: repo)
+            case (.pullRequests, let repo?):
+                GitHubPullRequestsView(
+                    repo: repo,
+                    currentBranch: viewModel.currentBranch,
+                    remoteBranches: viewModel.remoteBranches
+                )
+                .id(repo.path)
+            case (_, nil):
                 VStack(spacing: 20) {
                     Image(systemName: "folder.badge.questionmark")
                         .appFont(.largeTitle)
@@ -50,25 +48,6 @@ struct BodyView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-private struct GitHubSectionPlaceholder: View {
-    let section: RepoSection
-
-    var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: section.icon)
-                .appFont(.largeTitle)
-                .foregroundStyle(.secondary)
-            Text(section.title)
-                .appFont(.title2)
-                .fontWeight(.semibold)
-            Text("GitHub CLI integration is coming soon.")
-                .appFont(.body)
-                .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

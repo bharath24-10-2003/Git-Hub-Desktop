@@ -128,11 +128,10 @@ struct GitHubPullRequestsView: View {
                 Picker("Pull Request State", selection: $filter) {
                     ForEach(GitHubPullRequestFilter.allCases) { Text($0.rawValue).tag($0) }
                 }
-                .pullRequestNavigationPickerStyle()
+                .workspaceTabPickerStyle()
                 .labelsHidden()
 
-                TextField("Filter loaded pull requests", text: $search)
-                    .textFieldStyle(.roundedBorder)
+                CustomTextField(url: $search, imageName: "magnifyingglass", placeholder: "Filter loaded pull requests")
                     .accessibilityLabel("Filter loaded pull requests by title, number, or author")
                     .onKeyPress(.escape) {
                         guard !search.isEmpty else { return .ignored }

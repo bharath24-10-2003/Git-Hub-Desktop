@@ -6,7 +6,7 @@ enum PullRequestAppearance {
 
 extension View {
     @ViewBuilder
-    func pullRequestNavigationPickerStyle() -> some View {
+    func workspaceTabPickerStyle() -> some View {
         if #available(macOS 27.0, *) {
             pickerStyle(.tabs)
         } else {

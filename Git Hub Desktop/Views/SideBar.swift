@@ -33,6 +33,7 @@ struct Sidebar: View {
                             
                             Button {
                                 selectedRepo = repo
+                                if selectedSection == .repositories { selectedSection = .changes }
                             } label: {
                                 
                                 HStack {
@@ -44,7 +45,7 @@ struct Sidebar: View {
                                 .padding(10)
                                 .contentShape(Rectangle())
                                 .background(
-                                    selectedRepo == repo
+                                    selectedRepo == repo && selectedSection != .repositories
                                     ? Color.gray.opacity(0.15)
                                     : Color.clear
                                 )

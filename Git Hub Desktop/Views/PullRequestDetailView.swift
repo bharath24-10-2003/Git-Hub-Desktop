@@ -167,7 +167,7 @@ struct PullRequestDetailView: View {
                     Text(pane == .files ? "Files (\(pr.changedFiles))" : pane.rawValue).tag(pane)
                 }
             }
-            .pullRequestNavigationPickerStyle()
+            .workspaceTabPickerStyle()
             .labelsHidden()
 
             if refreshing || sending {

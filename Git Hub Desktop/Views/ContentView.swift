@@ -147,10 +147,10 @@ struct RepositoryDetailLayout<Content: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TopBar(repo: repo, viewModel: viewModel, coordinator: coordinator)
-
-            Divider()
-                .padding(.vertical)
+            if viewModel.activeSection != .repositories {
+                TopBar(repo: repo, viewModel: viewModel, coordinator: coordinator)
+                Divider().padding(.vertical)
+            }
 
             content
         }
