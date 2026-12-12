@@ -9,7 +9,6 @@ import SwiftUI
 
 struct CommitDiffDetailView: View {
     let hash: String
-    let title: String
     let repo: Repo
     let viewModel: MainViewModel
     
@@ -99,7 +98,6 @@ struct CommitDiffDetailView: View {
             }
         }
         .background(Color(NSColor.windowBackgroundColor))
-        .navigationTitle(title)
         .task {
             await loadFiles()
             isListFocused = true

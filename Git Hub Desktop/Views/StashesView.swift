@@ -17,7 +17,7 @@ struct StashesView: View {
     @State private var selectedStash: GitStash?
     
     var body: some View {
-        NavigationStack {
+        RepositoryPageStack(selection: $selectedStash, title: \.message) {
             VStack {
                 HStack {
                     TitleView(title: "Stash", desc: "All Stashes in the repository is shown here. Apply, discard or restore the stash to the current branch.")
@@ -83,16 +83,8 @@ struct StashesView: View {
                     NoStashView()
                 }
             }
-            .navigationDestination(item: $selectedStash) { stash in
-                RepositoryDetailLayout(repo: repo, viewModel: viewModel, coordinator: coordinator) {
-                    CommitDiffDetailView(
-                        hash: stash.id,
-                        title: stash.message,
-                        repo: repo,
-                        viewModel: viewModel
-                    )
-                }
-            }
+        } detail: { stash in
+            CommitDiffDetailView(hash: stash.id, repo: repo, viewModel: viewModel)
         }
     }
 }

@@ -18,7 +18,7 @@ struct HistoryView: View {
     @State private var selectedCommit: Commit?
     
     var body: some View {
-        NavigationStack {
+        RepositoryPageStack(selection: $selectedCommit, title: \.message) {
             VStack {
                 historyHeader(showsActions: true)
                 ScrollView(.vertical, showsIndicators: false) {
@@ -36,18 +36,10 @@ struct HistoryView: View {
                 }
                 .padding(.bottom, 14)
             }
-            .navigationDestination(item: $selectedCommit) { commit in
-                RepositoryDetailLayout(repo: repo, viewModel: viewModel, coordinator: coordinator) {
-                    VStack {
-                        historyHeader(showsActions: false)
-                        CommitDiffDetailView(
-                            hash: commit.id,
-                            title: commit.message,
-                            repo: repo,
-                            viewModel: viewModel
-                        )
-                    }
-                }
+        } detail: { commit in
+            VStack {
+                historyHeader(showsActions: false)
+                CommitDiffDetailView(hash: commit.id, repo: repo, viewModel: viewModel)
             }
         }
         .onChange(of: historyBranch) {
