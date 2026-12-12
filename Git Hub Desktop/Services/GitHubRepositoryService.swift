@@ -70,9 +70,15 @@ nonisolated struct GitHubRepositoryService: Sendable {
         let repositories: [GitHubRepositorySummary]
     }
 
+    enum OwnerKind: String, Sendable {
+        case personal = "User"
+        case organization = "Organization"
+    }
+
     struct Details: Decodable, Sendable {
         struct License: Decodable, Sendable { let name: String }
         private struct Permissions: Decodable { let admin: Bool? }
+        private struct Owner: Decodable { let type: String? }
 
         private(set) var summary: GitHubRepositorySummary
         let defaultBranch: String?
@@ -81,6 +87,7 @@ nonisolated struct GitHubRepositoryService: Sendable {
         let homepage: String?
         let license: License?
         let canAdminister: Bool
+        let ownerKind: OwnerKind?
 
         var canEditGeneralSettings: Bool { canAdminister && !summary.archived }
 
@@ -90,7 +97,7 @@ nonisolated struct GitHubRepositoryService: Sendable {
             case defaultBranch = "default_branch"
             case httpsCloneURL = "clone_url"
             case sshCloneURL = "ssh_url"
-            case homepage, license, permissions
+            case homepage, license, permissions, owner
         }
 
         init(from decoder: any Decoder) throws {
@@ -102,6 +109,7 @@ nonisolated struct GitHubRepositoryService: Sendable {
             homepage = try values.decodeIfPresent(String.self, forKey: .homepage)
             license = try values.decodeIfPresent(License.self, forKey: .license)
             canAdminister = try values.decodeIfPresent(Permissions.self, forKey: .permissions)?.admin == true
+            ownerKind = try values.decodeIfPresent(Owner.self, forKey: .owner)?.type.flatMap(OwnerKind.init(rawValue:))
         }
     }
 
@@ -299,6 +307,74 @@ nonisolated struct GitHubRepositoryService: Sendable {
         try await get("repos/\(repository.fullName)")
     }
 
+    func collaborators(for repository: GitHubRepositorySummary) async throws -> [Collaborator] {
+        let pages: [[Collaborator]] = try await get(
+            "repos/\(repository.fullName)/collaborators?affiliation=all&per_page=100", arguments: ["--paginate", "--slurp"]
+        )
+        var seen = Set<Int64>()
+        return pages.joined().filter { seen.insert($0.id).inserted }
+            .sorted { $0.login.localizedStandardCompare($1.login) == .orderedAscending }
+    }
+
+    func pendingInvitations(for repository: GitHubRepositorySummary) async throws -> [Invitation] {
+        let pages: [[Invitation]] = try await get(
+            "repos/\(repository.fullName)/invitations?per_page=100", arguments: ["--paginate", "--slurp"]
+        )
+        var seen = Set<Int64>()
+        return pages.joined().filter { $0.expired != true && seen.insert($0.id).inserted }
+            .sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
+    }
+
+    func findInvitee(login: String) async throws -> Invitee {
+        guard Invitee.isValidLogin(login) else {
+            throw GitHubRepositoryError.requestFailed("Enter a valid GitHub username.")
+        }
+        let user: Invitee
+        do {
+            user = try await get("users/\(login)")
+        } catch GitHubRepositoryError.notFound {
+            throw GitHubRepositoryError.requestFailed("GitHub couldn’t find @\(login). Check the username and try again.")
+        }
+        guard user.type == "User", user.login.caseInsensitiveCompare(login) == .orderedSame else {
+            throw GitHubRepositoryError.requestFailed("Enter the current GitHub username of the person you want to invite.")
+        }
+        return user
+    }
+
+    func invite(
+        _ invitee: Invitee, role: CollaboratorRole, to repository: GitHubRepositorySummary,
+        ownerKind: OwnerKind
+    ) async throws -> Invitation? {
+        let current = try await editableDetails(for: repository)
+        guard current.ownerKind == ownerKind else { throw GitHubRepositoryError.settingsChanged }
+        guard ownerKind == .organization || role == .write else {
+            throw GitHubRepositoryError.requestFailed("Personal repositories grant collaborators write access.")
+        }
+
+        let account = try await findInvitee(login: invitee.login)
+        guard account.id == invitee.id else {
+            throw GitHubRepositoryError.requestFailed("The account changed on GitHub. Review the invitation again.")
+        }
+
+        let resource = "repos/\(current.summary.fullName)/collaborators/\(account.login)"
+        do {
+            _ = try await runRequest(resource, method: "GET", arguments: [])
+            throw GitHubRepositoryError.requestFailed("@\(account.login) already has collaborator access.")
+        } catch GitHubRepositoryError.notFound {
+            // GitHub returns 404 when the account is not a repository collaborator.
+        }
+
+        let pending = try await pendingInvitations(for: current.summary)
+        guard !pending.contains(where: { $0.invitee?.id == account.id }) else {
+            throw GitHubRepositoryError.requestFailed("@\(account.login) already has a pending invitation.")
+        }
+
+        let fields = ownerKind == .organization ? ["-f", "permission=\(role.apiPermission)"] : []
+        let result = try await runRequest(resource, method: "PUT", arguments: fields)
+        if result.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
+        return try decode(result)
+    }
+
     func updateAbout(
         description: String?, website: String?, from original: Details
     ) async throws -> Details {
@@ -340,11 +416,45 @@ nonisolated struct GitHubRepositoryService: Sendable {
         return current
     }
 
+    func updateDefaultBranch(_ name: String, from original: Details) async throws -> Details {
+        let current = try await editableDetails(for: original.summary)
+        if current.defaultBranch == name { return current }
+        guard current.defaultBranch == original.defaultBranch else { throw GitHubRepositoryError.settingsChanged }
+
+        guard let target = try await branch(named: name, in: current.summary), target.name == name else {
+            throw GitHubRepositoryError.requestFailed("The selected branch is no longer available on GitHub. Choose another branch.")
+        }
+
+        let updated: Details = try await request("repos/\(current.summary.fullName)", method: "PATCH", arguments: [
+            "-f", "default_branch=\(target.name)"
+        ])
+        guard updated.defaultBranch == target.name else { throw GitHubRepositoryError.settingsChanged }
+        return updated
+    }
+
+    func setArchived(_ archived: Bool, for repository: GitHubRepositorySummary) async throws -> Details {
+        let current = try await detailsRequiringAdmin(for: repository)
+        if current.summary.archived == archived { return current }
+
+        let updated: Details = try await request("repos/\(current.summary.fullName)", method: "PATCH", arguments: [
+            "-F", "archived=\(archived)"
+        ])
+        guard updated.summary.id == current.summary.id else { throw GitHubRepositoryError.notFound }
+        guard updated.summary.archived == archived else { throw GitHubRepositoryError.settingsChanged }
+        return updated
+    }
+
     private func editableDetails(for repository: GitHubRepositorySummary) async throws -> Details {
+        let current = try await detailsRequiringAdmin(for: repository)
+        guard !current.summary.archived else { throw GitHubRepositoryError.settingsChanged }
+        return current
+    }
+
+    private func detailsRequiringAdmin(for repository: GitHubRepositorySummary) async throws -> Details {
         let current = try await details(for: repository)
         guard current.summary.id == repository.id else { throw GitHubRepositoryError.notFound }
-        guard current.canEditGeneralSettings else {
-            throw GitHubRepositoryError.requestFailed("Editing requires administrator access to an active repository.")
+        guard current.canAdminister else {
+            throw GitHubRepositoryError.requestFailed("These settings require repository administrator access.")
         }
         return current
     }
@@ -465,6 +575,11 @@ nonisolated struct GitHubRepositoryService: Sendable {
     }
 
     private func request<Value: Decodable>(_ resource: String, method: String, arguments: [String]) async throws -> Value {
+        let result = try await runRequest(resource, method: method, arguments: arguments)
+        return try decode(result)
+    }
+
+    private func runRequest(_ resource: String, method: String, arguments: [String]) async throws -> GitHubCLIResult {
         let result = try await cli.run(["api", "--hostname", "github.com", "--method", method, resource] + arguments)
         guard result.isSuccess else {
             if result.exitCode == 127 { throw GitHubRepositoryError.cliUnavailable }
@@ -480,7 +595,10 @@ nonisolated struct GitHubRepositoryService: Sendable {
             }
             throw GitHubRepositoryError.requestFailed(message)
         }
+        return result
+    }
 
+    private func decode<Value: Decodable>(_ result: GitHubCLIResult) throws -> Value {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         do {

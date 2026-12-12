@@ -47,8 +47,10 @@ struct RepositoryBranchToolbar<Content: View>: View {
     }
 }
 
-private struct RepositoryBranchButton: View {
+struct RepositoryBranchButton: View {
     let branches: RepositoryBranchSelection
+    var accessibilityTitle = "Branch"
+    var helpText = "Switch branch"
     @State private var showsBranches = false
 
     private var currentBranch: String? { branches.selected?.name ?? branches.defaultBranch }
@@ -70,9 +72,9 @@ private struct RepositoryBranchButton: View {
         .buttonStyle(.glass)
         .controlSize(.large)
         .fixedSize(horizontal: true, vertical: false)
-        .accessibilityLabel("Branch")
+        .accessibilityLabel(accessibilityTitle)
         .accessibilityValue(currentBranch ?? "None")
-        .help("Switch branch")
+        .help(helpText)
         .popover(isPresented: $showsBranches, arrowEdge: .bottom) {
             RepositoryBranchPicker(branches: branches) { chosen in
                 showsBranches = false
@@ -121,24 +123,17 @@ private struct RepositoryBranchPicker: View {
             case .success where matches.isEmpty:
                 ContentUnavailableView("No Matching Branches", systemImage: "magnifyingglass")
             case .success:
-                List(matches) { branch in
-                    Button { choose(branch) } label: {
-                        HStack {
-                            Text(branch.name).appFont(.callout, design: .monospaced).lineLimit(1).truncationMode(.middle)
-                            Spacer(minLength: 4)
-                            if branch.name == branches.defaultBranch {
-                                Text("Default").appFont(.caption).foregroundStyle(.secondary)
-                            }
-                            if branch.name == (branches.selected?.name ?? branches.defaultBranch) {
-                                Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
-                            }
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        let visibleBranches = matches
+                        ForEach(visibleBranches) { branch in
+                            branchButton(branch)
+                            if branch.id != visibleBranches.last?.id { Divider() }
                         }
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .help(branch.name)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 4)
                 }
-                .listStyle(.inset)
                 .accessibilityLabel("Branches")
             }
         }
@@ -152,5 +147,25 @@ private struct RepositoryBranchPicker: View {
                 if !Task.isCancelled { branches.options = .failure(error) }
             }
         }
+    }
+
+    private func branchButton(_ branch: Branch) -> some View {
+        Button { choose(branch) } label: {
+            HStack {
+                Text(branch.name).appFont(.callout, design: .monospaced).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                if branch.name == branches.defaultBranch {
+                    Text("Default").appFont(.caption).foregroundStyle(.secondary)
+                }
+                if branch.name == (branches.selected?.name ?? branches.defaultBranch) {
+                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(branch.name)
     }
 }

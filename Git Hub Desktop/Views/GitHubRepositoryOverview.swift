@@ -264,7 +264,9 @@ struct GitHubRepositoryOverview: View {
 
             HStack(spacing: 12) {
                 Label(summary.displayVisibility.title, systemImage: summary.displayVisibility == .public ? "globe" : "lock")
-                if summary.archived { Label("Archived", systemImage: "archivebox") }
+                if summary.archived {
+                    Label("Archived", systemImage: "archivebox").foregroundStyle(.orange)
+                }
                 if summary.fork { Label("Fork", systemImage: "arrow.triangle.branch") }
             }
             .appFont(.callout)
@@ -274,7 +276,7 @@ struct GitHubRepositoryOverview: View {
 
     private func actions(controlSize: ControlSize = .large) -> some View {
         HStack(spacing: 8) {
-            if showsOverviewHeader, let details = details.value, details.canEditGeneralSettings {
+            if showsOverviewHeader, let details = details.value, details.canAdminister {
                 Button("Settings", systemImage: "gearshape") { onOpenSettings(details) }
                     .buttonStyle(.bordered)
                     .help("Repository Settings")
