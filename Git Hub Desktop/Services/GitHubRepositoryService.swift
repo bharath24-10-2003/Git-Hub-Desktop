@@ -325,6 +325,78 @@ nonisolated struct GitHubRepositoryService: Sendable {
             .sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
     }
 
+    func rulesets(for repository: GitHubRepositorySummary) async throws -> [Ruleset] {
+        let pages: [[Ruleset]] = try await get(
+            "repos/\(repository.fullName)/rulesets?includes_parents=true&per_page=100",
+            arguments: ["--paginate", "--slurp"]
+        )
+        var seen = Set<Int64>()
+        return pages.joined().filter { seen.insert($0.id).inserted }.sorted {
+            let lhsInherited = $0.isInherited(by: repository)
+            let rhsInherited = $1.isInherited(by: repository)
+            if lhsInherited != rhsInherited { return !lhsInherited }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+    }
+
+    func ruleset(_ id: Int64, in repository: GitHubRepositorySummary) async throws -> Ruleset {
+        try await get("repos/\(repository.fullName)/rulesets/\(id)?includes_parents=true")
+    }
+
+    func createRuleset(_ draft: GitHubRulesetDraft, in repository: GitHubRepositorySummary, account: String) async throws -> Ruleset {
+        let payload = try draft.request()
+        let current = try await confirmedRepository(repository, account: account)
+        guard !current.summary.archived else { throw GitHubRepositoryError.settingsChanged }
+        return try await writeRuleset(payload, method: "POST", resource: "repos/\(current.summary.fullName)/rulesets")
+    }
+
+    func editableRuleset(_ id: Int64, in repository: GitHubRepositorySummary) async throws -> Ruleset {
+        let ruleset: Ruleset = try await get("repos/\(repository.fullName)/rulesets/\(id)?includes_parents=false")
+        guard ruleset.id == id, !ruleset.isInherited(by: repository), ruleset.isEditableTarget else {
+            throw GitHubRepositoryError.requestFailed("Open this ruleset on GitHub to edit it.")
+        }
+        return ruleset
+    }
+
+    func updateRuleset(_ draft: GitHubRulesetDraft, from original: Ruleset,
+                       in repository: GitHubRepositorySummary, account: String) async throws -> Ruleset {
+        guard !original.isInherited(by: repository) else { throw GitHubRepositoryError.notFound }
+        let payload = try draft.updateRequest(from: original)
+        let confirmed = try await confirmedRepository(repository, account: account)
+        guard !confirmed.summary.archived else { throw GitHubRepositoryError.settingsChanged }
+        let current = try await editableRuleset(original.id, in: confirmed.summary)
+        guard current.configurationMatches(original) else { throw GitHubRepositoryError.rulesetChanged }
+        guard !payload.isEmpty else { return current }
+        let resource = "repos/\(confirmed.summary.fullName)/rulesets/\(original.id)"
+        let updated = try await writeRuleset(payload, method: "PUT", resource: resource)
+        guard updated.id == original.id else { throw GitHubRepositoryError.notFound }
+        return updated
+    }
+
+    private func writeRuleset(_ payload: some Encodable, method: String, resource: String) async throws -> Ruleset {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "ruleset.json")
+        try encoder.encode(payload).write(to: file, options: .atomic)
+        try Task.checkCancellation()
+
+        return try await request(resource, method: method, arguments: [
+            "--input", file.path, "-H", "Accept: application/vnd.github+json", "-H", "X-GitHub-Api-Version: 2026-03-10"
+        ])
+    }
+
+    func activeRules(for branch: String, in repository: GitHubRepositorySummary) async throws -> [Rule] {
+        guard let ref = Self.encodedBranchName(branch) else { throw GitHubRepositoryError.notFound }
+        let pages: [[Rule]] = try await get(
+            "repos/\(repository.fullName)/rules/branches/\(ref)?per_page=100",
+            arguments: ["--paginate", "--slurp"]
+        )
+        return Array(pages.joined())
+    }
+
     func searchInvitees(login: String) async throws -> [Invitee] {
         struct Results: Decodable { let items: [Invitee] }
 
@@ -442,8 +514,8 @@ nonisolated struct GitHubRepositoryService: Sendable {
         return updated
     }
 
-    func setArchived(_ archived: Bool, for repository: GitHubRepositorySummary) async throws -> Details {
-        let current = try await detailsRequiringAdmin(for: repository)
+    func setArchived(_ archived: Bool, for repository: GitHubRepositorySummary, account: String) async throws -> Details {
+        let current = try await confirmedRepository(repository, account: account)
         if current.summary.archived == archived { return current }
 
         let updated: Details = try await request("repos/\(current.summary.fullName)", method: "PATCH", arguments: [
@@ -452,6 +524,56 @@ nonisolated struct GitHubRepositoryService: Sendable {
         guard updated.summary.id == current.summary.id else { throw GitHubRepositoryError.notFound }
         guard updated.summary.archived == archived else { throw GitHubRepositoryError.settingsChanged }
         return updated
+    }
+
+    func changeVisibility(_ visibility: GitHubRepositoryVisibility, from original: Details, account: String) async throws -> Details {
+        let current = try await confirmedRepository(original.summary, account: account)
+        if current.summary.displayVisibility == visibility { return current }
+        guard !current.summary.archived, current.summary.displayVisibility == original.summary.displayVisibility else {
+            throw GitHubRepositoryError.settingsChanged
+        }
+        if visibility == .internal, current.ownerKind != .organization {
+            throw GitHubRepositoryError.requestFailed("Internal visibility requires an eligible GitHub organization.")
+        }
+
+        let updated: Details = try await request("repos/\(current.summary.fullName)", method: "PATCH", arguments: [
+            "-f", "visibility=\(visibility.rawValue)"
+        ])
+        guard updated.summary.id == current.summary.id else { throw GitHubRepositoryError.notFound }
+        guard updated.summary.displayVisibility == visibility else { throw GitHubRepositoryError.settingsChanged }
+        return updated
+    }
+
+    func transferRepository(_ repository: GitHubRepositorySummary, to newOwner: String, account: String) async throws {
+        guard Self.isTransferDestination(newOwner, currentOwner: repository.owner) else {
+            throw GitHubRepositoryError.requestFailed("Enter a GitHub username or organization different from the current owner.")
+        }
+        let current = try await confirmedRepository(repository, account: account)
+        guard !current.summary.archived else { throw GitHubRepositoryError.settingsChanged }
+        _ = try await runRequest("repos/\(current.summary.fullName)/transfer", method: "POST", arguments: [
+            "--silent", "-f", "new_owner=\(newOwner)"
+        ])
+    }
+
+    static func isTransferDestination(_ login: String, currentOwner: String) -> Bool {
+        login.count <= 39 && Invitee.isValidLogin(login) && login.caseInsensitiveCompare(currentOwner) != .orderedSame
+    }
+
+    func deleteRepository(_ repository: GitHubRepositorySummary, account: String) async throws {
+        let current = try await confirmedRepository(repository, account: account)
+        _ = try await runRequest("repos/\(current.summary.fullName)", method: "DELETE", arguments: ["--silent"])
+    }
+
+    private func confirmedRepository(_ repository: GitHubRepositorySummary, account: String) async throws -> Details {
+        let current = try await detailsRequiringAdmin(for: repository)
+        guard current.summary.fullName.caseInsensitiveCompare(repository.fullName) == .orderedSame else {
+            throw GitHubRepositoryError.settingsChanged
+        }
+        let activeAccount = try await accountLogin()
+        guard activeAccount.caseInsensitiveCompare(account) == .orderedSame else {
+            throw GitHubRepositoryError.accountChanged
+        }
+        return current
     }
 
     private func editableDetails(for repository: GitHubRepositorySummary) async throws -> Details {
@@ -514,14 +636,18 @@ nonisolated struct GitHubRepositoryService: Sendable {
     }
 
     func branch(named name: String, in repository: GitHubRepositorySummary) async throws -> Branch? {
-        // A slash in a branch name belongs to the ref, not to the API route.
-        let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-        guard let ref = name.addingPercentEncoding(withAllowedCharacters: unreserved) else { return nil }
+        guard let ref = Self.encodedBranchName(name) else { return nil }
         do {
             return try await get("repos/\(repository.fullName)/branches/\(ref)")
         } catch GitHubRepositoryError.notFound {
             return nil
         }
+    }
+
+    private static func encodedBranchName(_ name: String) -> String? {
+        // Encode a ref as a single URL path segment, including any slash in its name.
+        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        return name.addingPercentEncoding(withAllowedCharacters: unreserved)
     }
 
     func commits(at sha: String, in repository: GitHubRepositorySummary, page: Int) async throws -> CommitPage {
@@ -676,12 +802,12 @@ extension GitHubRepositoryService {
 }
 
 nonisolated enum GitHubRepositoryError: LocalizedError {
-    case cliUnavailable, signInRequired, notFound, settingsChanged, accountChanged, requestFailed(String)
+    case cliUnavailable, signInRequired, notFound, settingsChanged, rulesetChanged, accountChanged, requestFailed(String)
 
     var needsSettings: Bool {
         switch self {
         case .cliUnavailable, .signInRequired: true
-        case .notFound, .settingsChanged, .accountChanged, .requestFailed: false
+        case .notFound, .settingsChanged, .rulesetChanged, .accountChanged, .requestFailed: false
         }
     }
 
@@ -692,6 +818,7 @@ nonisolated enum GitHubRepositoryError: LocalizedError {
         case .notFound: "GitHub couldn’t find this resource."
         case .accountChanged: "The active GitHub account changed. Refresh Notifications to continue."
         case .settingsChanged: "These settings changed on GitHub. Reload to review the latest values before saving."
+        case .rulesetChanged: "This ruleset changed on GitHub. Reload it and review the latest rules before saving."
         case .requestFailed(let message): message.isEmpty ? "GitHub couldn’t complete the request." : message
         }
     }

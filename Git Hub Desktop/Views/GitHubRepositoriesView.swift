@@ -43,6 +43,8 @@ struct GitHubRepositoriesView: View {
     @State private var page: Page?
     @State private var creatingRepository = false
     @State private var savingSettings = false
+    @State private var repositoryNotice: String?
+    @State private var deletedRepositoryIDs: Set<Int64> = []
     @State private var library: GitHubRepositoryService.Library?
     @State private var libraryAttempt = UUID()
     @State private var libraryLoading = true
@@ -99,7 +101,8 @@ struct GitHubRepositoriesView: View {
                 .id(repository.id)
             case .settings(let details):
                 GitHubRepositorySettingsView(
-                    details: details, service: service, isSaving: $savingSettings, onUpdate: didUpdateSettings
+                    details: details, service: service, isSaving: $savingSettings, onUpdate: didUpdateSettings,
+                    onComplete: didCompleteManagement
                 )
                 .id(details.summary.id)
             }
@@ -125,6 +128,10 @@ struct GitHubRepositoriesView: View {
 
     private func didUpdateSettings(_ details: GitHubRepositoryService.Details) {
         let summary = details.summary
+        if case .settings(let previous) = page,
+           previous.summary.displayVisibility != summary.displayVisibility || previous.summary.fullName != summary.fullName {
+            refreshRepositoryLists()
+        }
         if let library {
             self.library = GitHubRepositoryService.Library(
                 account: library.account, repositories: library.repositories.map { $0.id == summary.id ? summary : $0 }
@@ -139,12 +146,51 @@ struct GitHubRepositoriesView: View {
         page = .settings(details)
     }
 
+    private func didCompleteManagement(_ outcome: RepositoryManagementOutcome) {
+        switch outcome {
+        case .transferRequested(let repository, let newOwner):
+            repositoryNotice = "Transfer requested for \(repository.fullName) to @\(newOwner). GitHub may require the new owner to accept it."
+        case .deleted(let repository):
+            deletedRepositoryIDs.insert(repository.id)
+            if let library {
+                self.library = GitHubRepositoryService.Library(account: library.account,
+                    repositories: library.repositories.filter { $0.id != repository.id })
+            }
+            if let searchResults, searchResults.repositories.contains(where: { $0.id == repository.id }) {
+                self.searchResults = SearchResults(repositories: searchResults.repositories.filter { $0.id != repository.id },
+                    totalCount: max(0, searchResults.totalCount - 1), incomplete: searchResults.incomplete, nextPage: searchResults.nextPage)
+            }
+            repositoryNotice = "Deleted \(repository.fullName) on GitHub."
+        }
+        selection = nil
+        page = nil
+        refreshRepositoryLists()
+    }
+
+    private func refreshRepositoryLists() {
+        libraryAttempt = UUID()
+        if let request = searchRequest { startSearch(request.query, page: 1) }
+    }
+
     private var browser: some View {
         let displayedRows = rows
         return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
                 header(selected: displayedRows.first { $0.id == selection })
                 controls
+                if let repositoryNotice {
+                    HStack(spacing: 8) {
+                        Label(repositoryNotice, systemImage: "checkmark.circle")
+                            .appFont(.callout)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        Button("Dismiss Message", systemImage: "xmark") { self.repositoryNotice = nil }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                    }
+                    .padding(8)
+                    .background(.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
@@ -461,10 +507,11 @@ struct GitHubRepositoriesView: View {
         do {
             let loaded = try await service.library()
             guard !Task.isCancelled else { return }
-            if library?.account != loaded.account || !loaded.repositories.contains(where: { $0.owner == owner }) {
+            let remaining = loaded.repositories.filter { !deletedRepositoryIDs.contains($0.id) }
+            if library?.account != loaded.account || !remaining.contains(where: { $0.owner == owner }) {
                 owner = nil
             }
-            library = loaded
+            library = GitHubRepositoryService.Library(account: loaded.account, repositories: remaining)
         } catch {
             guard !Task.isCancelled else { return }
             let problem = error as? GitHubRepositoryError ?? .requestFailed(error.localizedDescription)
@@ -479,7 +526,7 @@ struct GitHubRepositoriesView: View {
             let page = try await service.search(request.query, page: request.page)
             guard searchRequest == request, !Task.isCancelled else { return }
             let prior = request.page == 1 ? [] : searchResults?.repositories ?? []
-            var seen = Set(prior.map(\.id))
+            var seen = deletedRepositoryIDs.union(prior.map(\.id))
             let combined = prior + page.repositories.filter { seen.insert($0.id).inserted }
             searchResults = SearchResults(
                 repositories: combined,

@@ -6,14 +6,16 @@ struct GitHubRepositorySettingsView: View {
     private enum SettingsTab: String, CaseIterable {
         case general = "General"
         case access = "Access"
+        case rules = "Rules"
     }
 
-    private enum Section { case about, topics, defaultBranch, archive }
+    private enum Section { case about, topics, defaultBranch }
     private enum Feedback { case saved, failed(GitHubRepositoryError) }
 
     let service: GitHubRepositoryService
     @Binding var isSaving: Bool
     let onUpdate: (GitHubRepositoryService.Details) -> Void
+    let onComplete: (RepositoryManagementOutcome) -> Void
     private let details: Details
 
     @State private var tab = SettingsTab.general
@@ -26,16 +28,17 @@ struct GitHubRepositorySettingsView: View {
     @State private var topics: String
     @State private var workingSection: Section?
     @State private var feedback: [Section: Feedback] = [:]
-    @State private var showsArchiveConfirmation = false
 
     init(
         details: GitHubRepositoryService.Details, service: GitHubRepositoryService,
-        isSaving: Binding<Bool>, onUpdate: @escaping (GitHubRepositoryService.Details) -> Void
+        isSaving: Binding<Bool>, onUpdate: @escaping (GitHubRepositoryService.Details) -> Void,
+        onComplete: @escaping (RepositoryManagementOutcome) -> Void
     ) {
         self.details = details
         self.service = service
         _isSaving = isSaving
         self.onUpdate = onUpdate
+        self.onComplete = onComplete
         _aboutBaseline = State(initialValue: details)
         _topicsBaseline = State(initialValue: details)
         _branchBaseline = State(initialValue: details)
@@ -124,6 +127,7 @@ struct GitHubRepositorySettingsView: View {
                 switch tab {
                 case .general: generalSettings
                 case .access: GitHubRepositoryAccessView(details: details, service: service, isSaving: $isSaving)
+                case .rules: GitHubRepositoryRulesView(details: details, service: service, isSaving: $isSaving)
                 }
             } else {
                 ContentUnavailableView(
@@ -140,28 +144,6 @@ struct GitHubRepositorySettingsView: View {
         .onChange(of: website) { clearSaved(.about) }
         .onChange(of: topics) { clearSaved(.topics) }
         .onChange(of: branches.selected?.name) { clearSaved(.defaultBranch) }
-        .alert(
-            details.summary.archived ? "Restore Repository?" : "Archive Repository?",
-            isPresented: $showsArchiveConfirmation, presenting: details.summary
-        ) { repository in
-            Button("Cancel", role: .cancel) {}
-            Button(
-                repository.archived ? "Restore Repository" : "Archive Repository",
-                role: repository.archived ? nil : .destructive
-            ) {
-                Task {
-                    await perform(.archive, saving: true) {
-                        try await service.setArchived(!repository.archived, for: repository)
-                    }
-                }
-            }
-        } message: { repository in
-            if repository.archived {
-                Text("Restore \(repository.fullName) so people with write access can make changes again.")
-            } else {
-                Text("Archiving \(repository.fullName) makes its code, issues, and pull requests read-only on GitHub. You can restore it from Repository Settings.")
-            }
-        }
     }
 
     private var generalSettings: some View {
@@ -180,7 +162,8 @@ struct GitHubRepositorySettingsView: View {
                     }
                     defaultBranchSettings
                 }
-                archiveSettings
+                GitHubRepositoryDangerZone(details: details, service: service, isSaving: $isSaving,
+                                            onUpdate: { applyUpdatedDetails($0) }, onComplete: onComplete)
             }
             .frame(maxWidth: 980)
             .padding(24)
@@ -294,60 +277,6 @@ struct GitHubRepositorySettingsView: View {
         }
     }
 
-    private var archiveSettings: some View {
-        let archived = details.summary.archived
-
-        return GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .center, spacing: 16) {
-                        archiveStatus(archived).fixedSize(horizontal: true, vertical: false)
-                        Spacer(minLength: 0)
-                        archiveButton(archived).fixedSize()
-                    }
-                    VStack(alignment: .leading, spacing: 10) {
-                        archiveStatus(archived)
-                        archiveButton(archived)
-                    }
-                }
-
-                sectionFeedback(.archive)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .disabled(isSaving)
-        } label: {
-            Label("Repository Status", systemImage: "archivebox").appFont(.headline)
-        }
-    }
-
-    private func archiveStatus(_ archived: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(archived ? "Archived" : "Active")
-                .appFont(.callout, weight: .semibold)
-                .foregroundStyle(archived ? Color.orange : Color.primary)
-            Text(archived ? "This repository is read-only on GitHub." : "Archiving makes this repository read-only on GitHub.")
-                .appFont(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func archiveButton(_ archived: Bool) -> some View {
-        HStack(spacing: 8) {
-            if workingSection == .archive {
-                ProgressView().controlSize(.small).accessibilityLabel("Updating repository status")
-            }
-            Button(
-                archived ? "Restore Repository" : "Archive Repository",
-                systemImage: archived ? "arrow.uturn.backward" : "archivebox",
-                role: archived ? nil : .destructive
-            ) {
-                showsArchiveConfirmation = true
-            }
-            .buttonStyle(.bordered)
-        }
-    }
-
     @ViewBuilder
     private func sectionFeedback(_ section: Section) -> some View {
         switch feedback[section] {
@@ -392,7 +321,6 @@ struct GitHubRepositorySettingsView: View {
         case .about: aboutIsEdited
         case .topics: topicsAreEdited
         case .defaultBranch: proposedDefaultBranch != nil
-        case .archive: false
         }
         if case .saved = feedback[section], edited {
             feedback[section] = nil
@@ -412,27 +340,31 @@ struct GitHubRepositorySettingsView: View {
         do {
             let updated = try await operation()
             guard updated.summary.id == aboutBaseline.summary.id else { throw GitHubRepositoryError.notFound }
-            if section == .about || !aboutIsEdited {
-                aboutBaseline = updated
-                description = updated.summary.summary ?? ""
-                website = updated.homepage ?? ""
-            }
-            if section == .topics || !topicsAreEdited {
-                topicsBaseline = updated
-                topics = (updated.summary.topics ?? []).joined(separator: ", ")
-            }
-            if section == .defaultBranch || proposedDefaultBranch == nil {
-                if section == .defaultBranch || branches.defaultBranch != updated.defaultBranch ||
-                    branches.repository.fullName != updated.summary.fullName {
-                    branches = RepositoryBranchSelection(repository: updated.summary, defaultBranch: updated.defaultBranch)
-                }
-                branchBaseline = updated
-            }
+            applyUpdatedDetails(updated, section: section)
             if saving { feedback[section] = .saved }
-            onUpdate(updated)
         } catch {
             if section == .defaultBranch { branches.options = nil }
             feedback[section] = .failed(error as? GitHubRepositoryError ?? .requestFailed(error.localizedDescription))
         }
+    }
+
+    private func applyUpdatedDetails(_ updated: Details, section: Section? = nil) {
+        if section == .about || !aboutIsEdited {
+            aboutBaseline = updated
+            description = updated.summary.summary ?? ""
+            website = updated.homepage ?? ""
+        }
+        if section == .topics || !topicsAreEdited {
+            topicsBaseline = updated
+            topics = (updated.summary.topics ?? []).joined(separator: ", ")
+        }
+        if section == .defaultBranch || proposedDefaultBranch == nil {
+            if section == .defaultBranch || branches.defaultBranch != updated.defaultBranch ||
+                branches.repository.fullName != updated.summary.fullName {
+                branches = RepositoryBranchSelection(repository: updated.summary, defaultBranch: updated.defaultBranch)
+            }
+            branchBaseline = updated
+        }
+        onUpdate(updated)
     }
 }
