@@ -131,7 +131,6 @@ struct MergeAssistantModal: View {
                     }
                 }
                 .frame(minWidth: 400, idealWidth: modalSize.width * 0.80)
-                .background(Color(NSColor.controlBackgroundColor))
             }
             .id(viewModel.selectedFileForDiff == nil)
             .animation(.snappy(duration: 0.38, extraBounce: 0.05), value: viewModel.selectedFileForDiff)
@@ -189,7 +188,6 @@ struct MergeAssistantModal: View {
             }
         }
         .padding()
-        .background(Color(NSColor.controlBackgroundColor))
         .cornerRadius(10)
         .overlay(
             RoundedRectangle(cornerRadius: 10)

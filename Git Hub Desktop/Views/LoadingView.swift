@@ -38,18 +38,4 @@ struct LoadingView: View {
     }
 }
 
-struct LoadingOverlay: View {
-    let loadingMessage: String
-    let isLoading: Bool
-    
-    var body: some View {
-        ZStack {
-            // Subtle dimming effect
-            Color.black.opacity(0.15)
-                .edgesIgnoringSafeArea(.all)
-            
-            LoadingView(loadingMessage: loadingMessage, isLoading: isLoading)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
+

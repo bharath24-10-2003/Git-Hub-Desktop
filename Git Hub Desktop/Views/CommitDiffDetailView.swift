@@ -9,238 +9,230 @@ import SwiftUI
 
 struct CommitDiffDetailView: View {
     let hash: String
-    let title: String
     let repo: Repo
     let viewModel: MainViewModel
-    var onBack: (() -> Void)? = nil
-    
-    @State private var changedFiles: [ChangedFile] = []
-    @State private var selectedFileForDiff: ChangedFile? = nil
-    @State private var activeSelectedFileId: String? = nil
-    @State private var currentDiff: FileDiff? = nil
-    @State private var previewURL: URL? = nil
-    @State private var isLoading: Bool = true
-    @State private var isDiffLoading: Bool = false
-    @State private var error: String? = nil
-    @FocusState private var isListFocused: Bool
-    
-    var body: some View {
-        VStack(spacing: 0) {
-            if let onBack = onBack {
-                // Header with Back Button
-                HStack(spacing: 16) {
-                    Button(action: onBack) {
-                        Image(systemName: "chevron.left")
-                            .appFont(.headline)
-                    }
-                    .clipShape(Circle())
-                    .buttonStyle(.borderedProminent)
-                    
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .appFont(.title3)
-                            .bold()
-                        Text("Hash: \(hash)")
-                            .appFont(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-                .padding()
-                
-                Divider()
-            }
-            
-            if isLoading {
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let error = error {
-                VStack {
-                    ErrorBannerView(message: error) {
-                        self.error = nil
-                    }
-                    Spacer()
-                }
-                .padding()
-            } else {
-                HSplitView {
-                    // Left Pane: File List
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(changedFiles) { file in
-                                CommitFileRowView(
-                                    file: file,
-                                    isSelected: activeSelectedFileId == file.id
-                                )
-                                .onTapGesture {
-                                    activeSelectedFileId = file.id
-                                    loadDiff(for: file)
-                                }
-                                
-                                if file.path != changedFiles.last?.path {
-                                    Divider()
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxWidth: 400)
-                    .focusable()
-                    .focused($isListFocused)
-                    .onMoveCommand { direction in
-                        handleMove(direction)
-                    }
-                    
-                    // Right Pane: Diff
-                    if selectedFileForDiff != nil {
-                        VStack {
-                            if let selectedFile = selectedFileForDiff {
-                                ZStack {
-                                    if let diff = currentDiff {
-                                        DiffRendererView(
-                                            diff: diff,
-                                            file: selectedFile,
-                                            previewURL: previewURL
-                                        )
-                                            .padding()
-                                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                                            .opacity(isDiffLoading ? 0.45 : 1.0)
-                                            .blur(radius: isDiffLoading ? 0.8 : 0)
-                                            .animation(.easeInOut, value: isDiffLoading)
-                                            .id(selectedFile.id)
-                                            .transition(.asymmetric(
-                                                insertion: .move(edge: .trailing).combined(with: .opacity),
-                                                removal: .move(edge: .leading).combined(with: .opacity)
-                                            ))
 
-                                    }
-                                    
-                                    if isDiffLoading {
-                                        ProgressView()
-                                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                            .transition(.opacity)
-                                    }
-                                }
-                            } else {
-                                NoStashView()
-                            }
-                        }
-                        .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color(NSColor.controlBackgroundColor))
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                    }
-                }
+    private enum DiffState {
+        case pending
+        case loaded(fileID: ChangedFile.ID, diff: FileDiff, previewURL: URL?)
+        case failed(fileID: ChangedFile.ID, message: String)
+    }
+
+    @State private var changedFiles: [ChangedFile] = []
+    @State private var selectedFileID: ChangedFile.ID?
+    @State private var isLoadingFiles = true
+    @State private var fileLoadError: String?
+    @State private var diffState = DiffState.pending
+    @FocusState private var isListFocused: Bool
+
+    private var selectedFile: ChangedFile? {
+        changedFiles.first { $0.id == selectedFileID }
+    }
+
+    var body: some View {
+        let outline = RoundedRectangle(cornerRadius: 20, style: .continuous)
+
+        HSplitView {
+            filePane
+                .frame(minWidth: 168, idealWidth: 240, maxWidth: 300, maxHeight: .infinity)
+
+            VStack(spacing: 0) {
+                paneHeader(selectedFile?.path ?? "Diff")
+                Divider()
+                diffContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(nsColor: .textBackgroundColor))
+            }
+            .frame(minWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .clipShape(outline)
+        .overlay {
+            outline.strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .task { await loadFiles() }
+        .task(id: selectedFileID) { [file = selectedFile] in
+            await loadDiff(for: file)
+        }
+        .onDisappear { removeLoadedPreview() }
+    }
+
+    private var filePane: some View {
+        let nameCounts = Dictionary(grouping: changedFiles) { ($0.path as NSString).lastPathComponent }
+
+        return VStack(spacing: 0) {
+            paneHeader("Changed Files", count: isLoadingFiles ? nil : changedFiles.count)
+            Divider()
+
+            List(changedFiles, selection: $selectedFileID) { file in
+                let path = file.path as NSString
+                CommitFileRowView(
+                    file: file,
+                    showsDirectory: (nameCounts[path.lastPathComponent]?.count ?? 0) > 1
+                )
+                .tag(file.id)
+                .listRowSeparator(.hidden)
+            }
+            .listStyle(.inset)
+            .alternatingRowBackgrounds(.disabled)
+            .scrollContentBackground(.hidden)
+            .focused($isListFocused)
+            .accessibilityLabel("Changed Files")
+        }
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private func paneHeader(_ title: String, count: Int? = nil) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .appFont(.headline)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .accessibilityAddTraits(.isHeader)
+                .help(title)
+
+            Spacer(minLength: 0)
+
+            if let count {
+                Text(count, format: .number)
+                    .appFont(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
             }
         }
-        .background(Color(NSColor.windowBackgroundColor))
-        .navigationTitle(title)
-        .navigationSubtitle("Hash: \(hash)")
-        .task {
-            await loadFiles()
-            isListFocused = true
-        }
-        .onDisappear {
-            if let previewURL {
-                try? FileManager.default.removeItem(at: previewURL)
+        .padding(.horizontal, 16)
+        .frame(height: 44)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    @ViewBuilder
+    private var diffContent: some View {
+        if isLoadingFiles {
+            ProgressView("Loading Changed Files…")
+        } else if let fileLoadError {
+            ContentUnavailableView(
+                "Couldn’t Load Changed Files",
+                systemImage: "exclamationmark.triangle",
+                description: Text(fileLoadError)
+            )
+        } else if let file = selectedFile {
+            switch diffState {
+            case .loaded(let fileID, let diff, let previewURL) where fileID == file.id:
+                DiffRendererView(diff: diff, file: file, previewURL: previewURL, presentation: .workspace)
+                    .id(file.id)
+            case .failed(let fileID, let message) where fileID == file.id:
+                ContentUnavailableView(
+                    "Couldn’t Load Diff",
+                    systemImage: "exclamationmark.triangle",
+                    description: Text(message)
+                )
+            default:
+                ProgressView("Loading Diff…")
             }
+        } else if changedFiles.isEmpty {
+            ContentUnavailableView("No Changed Files", systemImage: "doc")
+        } else {
+            ContentUnavailableView(
+                "Select a File",
+                systemImage: "doc.text.magnifyingglass",
+                description: Text("Choose a changed file to see its diff.")
+            )
         }
     }
-    
-    private func handleMove(_ direction: MoveCommandDirection) {
-        guard !changedFiles.isEmpty else { return }
-        
-        let currentIndex = changedFiles.firstIndex { $0.id == activeSelectedFileId } ?? 0
-        var newIndex = currentIndex
-        
-        switch direction {
-        case .up:
-            newIndex = max(0, currentIndex - 1)
-        case .down:
-            newIndex = min(changedFiles.count - 1, currentIndex + 1)
-        default:
-            return
-        }
-        
-        if newIndex != currentIndex {
-            let nextFile = changedFiles[newIndex]
-            activeSelectedFileId = nextFile.id
-            loadDiff(for: nextFile)
-        }
-    }
-    
+
     private func loadFiles() async {
-        isLoading = true
-        error = nil
+        isLoadingFiles = true
+        fileLoadError = nil
+        defer { isLoadingFiles = false }
+
         do {
-            changedFiles = try await viewModel.getCommitFiles(hash: hash, at: repo)
-            if let firstFile = changedFiles.first {
-                activeSelectedFileId = firstFile.id
-                loadDiff(for: firstFile)
-            }
+            let files = try await viewModel.getCommitFiles(hash: hash, at: repo)
+            try Task.checkCancellation()
+            changedFiles = files
+            selectedFileID = files.first?.id
+            isListFocused = !files.isEmpty
         } catch {
-            self.error = error.localizedDescription
+            guard !Task.isCancelled else { return }
+            fileLoadError = error.localizedDescription
         }
-        isLoading = false
     }
-    
-    private func loadDiff(for file: ChangedFile) {
-        isDiffLoading = true
-        
-        Task {
-            do {
-                let diff = try await viewModel.loadCommitDiff(hash: hash, file: file.path, at: repo)
-                let nextPreviewURL: URL?
-                if DiffRendererView.shouldUseQuickLook(diff: diff, file: file) {
-                    nextPreviewURL = try? await viewModel.service.materializeCommitFile(hash: hash, file: file.path, at: repo.path)
-                } else {
-                    nextPreviewURL = nil
-                }
-                if activeSelectedFileId == file.id {
-                    if let previewURL {
-                        try? FileManager.default.removeItem(at: previewURL)
-                    }
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
-                        selectedFileForDiff = file
-                        currentDiff = diff
-                        previewURL = nextPreviewURL
-                        isDiffLoading = false
-                    }
-                } else if let nextPreviewURL {
-                    try? FileManager.default.removeItem(at: nextPreviewURL)
-                }
-            } catch {
-                self.error = error.localizedDescription
-                isDiffLoading = false
+
+    private func loadDiff(for file: ChangedFile?) async {
+        guard !Task.isCancelled, selectedFileID == file?.id else { return }
+        removeLoadedPreview()
+        diffState = .pending
+        guard let file else { return }
+
+        do {
+            let diff = try await viewModel.loadCommitDiff(hash: hash, file: file.path, at: repo)
+            guard !Task.isCancelled, selectedFileID == file.id else { return }
+
+            let previewURL: URL?
+            if DiffRendererView.shouldUseQuickLook(diff: diff, file: file) {
+                previewURL = try? await viewModel.service.materializeCommitFile(hash: hash, file: file.path, at: repo.path)
+            } else {
+                previewURL = nil
             }
+
+            guard !Task.isCancelled, selectedFileID == file.id else {
+                if let previewURL {
+                    try? FileManager.default.removeItem(at: previewURL)
+                }
+                return
+            }
+            diffState = .loaded(fileID: file.id, diff: diff, previewURL: previewURL)
+        } catch {
+            guard !Task.isCancelled, selectedFileID == file.id else { return }
+            diffState = .failed(fileID: file.id, message: error.localizedDescription)
+        }
+    }
+
+    private func removeLoadedPreview() {
+        if case .loaded(_, _, let previewURL?) = diffState {
+            try? FileManager.default.removeItem(at: previewURL)
         }
     }
 }
 
-struct CommitFileRowView: View {
+private struct CommitFileRowView: View {
     let file: ChangedFile
-    let isSelected: Bool
-    
+    let showsDirectory: Bool
+
     var body: some View {
-        HStack {
+        let path = file.path as NSString
+        let directory = path.deletingLastPathComponent
+
+        HStack(spacing: 8) {
             Image(systemName: "doc.text")
-                .foregroundColor(statusColor)
-            Text(file.path.split(separator: "/").last ?? "")
-                .appFont(.subheadline)
-                .lineLimit(1)
-                .truncationMode(.middle)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(path.lastPathComponent)
+                    .appFont(.subheadline, weight: .medium)
+
+                if showsDirectory {
+                    Text(directory.isEmpty ? "Repository root" : directory)
+                        .appFont(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .lineLimit(1)
+            .truncationMode(.middle)
+
+            Spacer(minLength: 0)
+
             Text(file.status)
-                .appFont(.caption2)
-                .bold()
+                .appFont(.caption2, weight: .semibold)
+                .lineLimit(1)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(statusColor.opacity(0.2))
-                .foregroundColor(statusColor)
-                .clipShape(Capsule())
-            Spacer()
+                .background(statusColor.opacity(0.15), in: Capsule())
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 12)
-        .background(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
-        .contentShape(Rectangle())
+        .frame(minHeight: 32)
+        .padding(.vertical, 2)
+        .help(file.path)
     }
     
     private var statusColor: Color {

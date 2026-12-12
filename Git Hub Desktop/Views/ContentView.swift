@@ -24,16 +24,11 @@ struct ContentView: View {
                 coordinator: coordinator
             )
         } detail: {
-            VStack(spacing: 0) {
-                TopBar(
-                    repo: coordinator.viewModel.selectedRepo,
-                    viewModel: coordinator.viewModel,
-                    coordinator: coordinator
-                )
-
-                Divider()
-                    .padding(.vertical)
-
+            RepositoryDetailLayout(
+                repo: coordinator.viewModel.selectedRepo,
+                viewModel: coordinator.viewModel,
+                coordinator: coordinator
+            ) {
                 BodyView(
                     repo: coordinator.viewModel.selectedRepo,
                     section: $coordinator.viewModel.activeSection,
@@ -41,7 +36,6 @@ struct ContentView: View {
                     coordinator: coordinator
                 )
             }
-            .padding()
         }
         .sheet(item: $coordinator.activeSheet) { sheet in
             switch sheet {
@@ -142,5 +136,24 @@ struct ContentView: View {
                 }
             }
         }
+    }
+}
+
+struct RepositoryDetailLayout<Content: View>: View {
+    let repo: Repo?
+    let viewModel: MainViewModel
+    let coordinator: AppCoordinator
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            TopBar(repo: repo, viewModel: viewModel, coordinator: coordinator)
+
+            Divider()
+                .padding(.vertical)
+
+            content
+        }
+        .padding()
     }
 }

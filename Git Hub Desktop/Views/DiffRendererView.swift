@@ -8,9 +8,15 @@ import Highlighter
 import QuickLookUI
 
 struct DiffRendererView: View {
+    enum Presentation {
+        case card
+        case workspace
+    }
+
     let diff: FileDiff
     let file: ChangedFile
     var previewURL: URL? = nil
+    var presentation: Presentation = .card
 
     private var shouldShowQuickLook: Bool {
         Self.shouldUseQuickLook(diff: diff, file: file)
@@ -36,32 +42,33 @@ struct DiffRendererView: View {
     
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Header
-            HStack {
-                Text(file.path)
-                    .appFont(.headline)
-                    .padding()
-                Spacer()
-                if diff.isNewFile {
-                    Text("New File")
-                        .appFont(.caption)
-                        .padding(4)
-                        .background(Color.green.opacity(0.2))
-                        .cornerRadius(4)
-                        .padding(.trailing)
+            if presentation == .card {
+                HStack {
+                    Text(file.path)
+                        .appFont(.headline)
+                        .padding()
+                    Spacer()
+                    if diff.isNewFile {
+                        Text("New File")
+                            .appFont(.caption)
+                            .padding(4)
+                            .background(Color.green.opacity(0.2))
+                            .cornerRadius(4)
+                            .padding(.trailing)
+                    }
+                    if diff.isDeletedFile {
+                        Text("Deleted File")
+                            .appFont(.caption)
+                            .padding(4)
+                            .background(Color.red.opacity(0.2))
+                            .cornerRadius(4)
+                            .padding(.trailing)
+                    }
                 }
-                if diff.isDeletedFile {
-                    Text("Deleted File")
-                        .appFont(.caption)
-                        .padding(4)
-                        .background(Color.red.opacity(0.2))
-                        .cornerRadius(4)
-                        .padding(.trailing)
-                }
+                .background(Color(NSColor.windowBackgroundColor))
+
+                Divider()
             }
-            .background(Color(NSColor.windowBackgroundColor))
-            
-            Divider()
             
             if shouldShowQuickLook, let previewURL, FileManager.default.fileExists(atPath: previewURL.path) {
                 QuickLookFilePreview(url: previewURL)
@@ -79,7 +86,11 @@ struct DiffRendererView: View {
                         VStack(alignment: .leading, spacing: 0) {
                             let lines = diff.lines.filter { $0.type != .fileHeader }
                             ForEach(lines) { line in
-                                DiffLineView(line: line, language: language)
+                                DiffLineView(
+                                    line: line,
+                                    language: language,
+                                    showsChangeMarker: presentation == .workspace
+                                )
                             }
                         }
                         .padding(.vertical, 8)
@@ -90,11 +101,13 @@ struct DiffRendererView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(NSColor.textBackgroundColor))
-        .cornerRadius(8)
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.gray.opacity(0.3), lineWidth: 1)
-        )
+        .clipShape(.rect(cornerRadius: presentation == .card ? 8 : 0))
+        .overlay {
+            if presentation == .card {
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.gray.opacity(0.3), lineWidth: 1)
+            }
+        }
     }
 }
 
@@ -124,6 +137,7 @@ class SyntaxHighlighter {
 struct DiffLineView: View {
     let line: DiffLine
     let language: String
+    var showsChangeMarker = false
     
     @Environment(\.colorScheme) var colorScheme
     @AppStorage("appFontFamily") var appFontFamily = "System"
@@ -144,6 +158,12 @@ struct DiffLineView: View {
                     .frame(width: 40, alignment: .trailing)
                     .padding(.trailing, 8)
                     .foregroundColor(.secondary)
+
+                if showsChangeMarker {
+                    changeMarker
+                        .fontWeight(.semibold)
+                        .frame(width: 16)
+                }
             }
             .appFont(.caption, design: .monospaced)
             .background(Color(NSColor.windowBackgroundColor).opacity(0.5))
@@ -166,6 +186,18 @@ struct DiffLineView: View {
         }
         .task(id: line.id) {
             await highlightText()
+        }
+    }
+
+    @ViewBuilder
+    private var changeMarker: some View {
+        switch line.type {
+        case .added:
+            Text("+").accessibilityLabel("Added line")
+        case .removed:
+            Text("−").accessibilityLabel("Removed line")
+        default:
+            Text(" ").accessibilityHidden(true)
         }
     }
     

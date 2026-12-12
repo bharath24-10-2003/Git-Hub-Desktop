@@ -34,12 +34,9 @@ struct AQILoaderView: View {
     private func startLoadingAnimation() async {
         while !Task.isCancelled {
             for value in values {
-                withAnimation(.smooth(duration: 0.35)) {
-                    variableValue = value
-                }
-
+                variableValue = value
                 try? await Task.sleep(
-                    for: .milliseconds(250)
+                    for: .milliseconds(200)
                 )
             }
         }
