@@ -23,7 +23,7 @@ enum GitHubPullRequestFilter: String, CaseIterable, Identifiable {
     }
 }
 
-struct GitHubPullRequestSummary: Decodable, Identifiable {
+struct GitHubPullRequestSummary: Identifiable {
     let number: Int
     let title: String
     let state: String
@@ -37,7 +37,7 @@ struct GitHubPullRequestSummary: Decodable, Identifiable {
 
 }
 
-struct GitHubPullRequestPage: Decodable {
+struct GitHubPullRequestPage {
     let nodes: [GitHubPullRequestSummary]
     let pageInfo: PageInfo
 
@@ -49,7 +49,7 @@ struct GitHubPullRequestPage: Decodable {
     var nextCursor: String? { pageInfo.hasNextPage ? pageInfo.endCursor : nil }
 }
 
-struct GitHubPullRequest: Decodable {
+struct GitHubPullRequest {
     let id: String
     let number: Int
     let title: String
@@ -159,7 +159,7 @@ enum GitHubPullRequestReviewEvent: String, CaseIterable, Identifiable {
     }
 }
 
-struct GitHubPullRequestCommit: Decodable, Identifiable {
+struct GitHubPullRequestCommit: Identifiable {
     let oid: String
     let headline: String
     let url: URL
@@ -168,7 +168,19 @@ struct GitHubPullRequestCommit: Decodable, Identifiable {
 
     struct Author: Decodable {
         let name: String?
-        let date: Date
+        let date: Date?
+    }
+}
+
+struct GitHubPullRequestCommitDetails: Decodable {
+    let commit: Message
+    let stats: Statistics?
+    let files: [GitHubPullRequestFile]?
+
+    struct Message: Decodable { let message: String }
+    struct Statistics: Decodable {
+        let additions: Int
+        let deletions: Int
     }
 }
 
@@ -217,7 +229,7 @@ struct GitHubPullRequestFile: Decodable, Identifiable {
     }
 }
 
-struct GitHubPullRequestCheck: Decodable, Identifiable {
+struct GitHubPullRequestCheck: Identifiable {
     let id: String
     let name: String
     let targetURL: URL?
@@ -227,44 +239,14 @@ struct GitHubPullRequestCheck: Decodable, Identifiable {
     let workflowName: String?
 
     var result: String { conclusion ?? state }
-
-    private enum CodingKeys: String, CodingKey {
-        case id, name, context, detailsUrl, targetUrl, conclusion, status, state, isRequired, checkSuite
-    }
-
-    private struct CheckSuite: Decodable {
-        let workflowRun: WorkflowRun?
-        struct WorkflowRun: Decodable {
-            let workflow: Workflow
-            struct Workflow: Decodable { let name: String }
-        }
-    }
-
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        id = try values.decode(String.self, forKey: .id)
-        name = try values.decodeIfPresent(String.self, forKey: .name) ?? values.decode(String.self, forKey: .context)
-        targetURL = try values.decodeIfPresent(URL.self, forKey: .detailsUrl) ?? values.decodeIfPresent(URL.self, forKey: .targetUrl)
-        conclusion = try values.decodeIfPresent(String.self, forKey: .conclusion)
-        state = try values.decodeIfPresent(String.self, forKey: .status) ?? values.decode(String.self, forKey: .state)
-        isRequired = try values.decode(Bool.self, forKey: .isRequired)
-        workflowName = try values.decodeIfPresent(CheckSuite.self, forKey: .checkSuite)?.workflowRun?.workflow.name
-    }
 }
 
-struct GitHubPullRequestThread: Decodable, Identifiable {
+struct GitHubPullRequestThread: Identifiable {
     let id: String
     let isResolved: Bool
     let isOutdated: Bool
     let viewerCanReply: Bool
     let viewerCanResolve: Bool
     let viewerCanUnresolve: Bool
-    let comments: Comments
-
-    struct Comments: Decodable {
-        let nodes: [Comment?]?
-        struct Comment: Decodable { let id: String }
-    }
-
-    var rootCommentID: String? { comments.nodes?.compactMap { $0 }.first?.id }
+    let rootCommentID: String?
 }

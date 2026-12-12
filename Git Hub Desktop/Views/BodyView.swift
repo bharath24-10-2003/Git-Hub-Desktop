@@ -13,7 +13,6 @@ struct BodyView: View {
     @Binding var section: RepoSection
     let viewModel: MainViewModel
     let coordinator: AppCoordinator
-    let presentPullRequestCreation: (PullRequestCreation) -> Void
     
     var body: some View {
         Group {
@@ -33,8 +32,7 @@ struct BodyView: View {
                     GitHubPullRequestsView(
                         repo: repo,
                         currentBranch: viewModel.currentBranch,
-                        remoteBranches: viewModel.remoteBranches,
-                        presentCreation: presentPullRequestCreation
+                        remoteBranches: viewModel.remoteBranches
                     )
                     .id(repo.path)
                 case .actions, .repositories:

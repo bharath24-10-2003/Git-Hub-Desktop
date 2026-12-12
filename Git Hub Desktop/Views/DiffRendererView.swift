@@ -100,7 +100,7 @@ struct DiffRendererView: View {
                                             ?? line.oldLineNumber.map { "original line \($0)" } ?? "line"
                                         Button("Comment on \(location)", systemImage: "text.bubble", action: action)
                                             .labelStyle(.iconOnly)
-                                            .buttonStyle(.borderless)
+                                            .buttonStyle(.bordered)
                                             .frame(minWidth: 28, minHeight: 24)
                                             .help("Comment on \(location)")
                                     }

@@ -3,7 +3,8 @@ import SwiftUI
 
 struct PullRequestNavigation {
     enum Section: String, CaseIterable, Identifiable {
-        case conversation = "Conversation"
+        case description = "Description"
+        case comments = "Comments"
         case commits = "Commits"
         case files = "Files"
         case checks = "Checks"
@@ -11,7 +12,7 @@ struct PullRequestNavigation {
         var id: Self { self }
     }
 
-    var section: Section = .conversation
+    var section: Section = .description
     var file: String?
 }
 
@@ -19,6 +20,7 @@ struct PullRequestDetailView: View {
     let service: GitHubPullRequestService
     let number: Int
     let refreshID: UUID
+    let remoteBranches: [String]
     @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -91,7 +93,10 @@ struct PullRequestDetailView: View {
                     PullRequestSectionRule()
                     content(pr)
                 }
-                .sheet(item: $sheet) { editor($0, for: pr) }
+                .sheet(item: $sheet) {
+                    editor($0, for: pr)
+                        .buttonBorderShape(.capsule)
+                }
                 .alert(
                     confirmation?.title ?? "Merge Pull Request",
                     isPresented: Binding(
@@ -361,8 +366,10 @@ struct PullRequestDetailView: View {
     @ViewBuilder
     private func content(_ pr: GitHubPullRequest) -> some View {
         switch navigation.section {
-        case .conversation:
-            PullRequestConversationPane(
+        case .description:
+            PullRequestDescriptionPane(pr: pr)
+        case .comments:
+            PullRequestCommentsPane(
                 service: service, pr: pr, reloadID: reloadID, commentDraft: $commentDraft, canAct: canAct,
                 onReview: { sheet = .review },
                 onReply: { sheet = .reply($0) },
@@ -389,8 +396,18 @@ struct PullRequestDetailView: View {
     private func editor(_ editor: Editor, for pr: GitHubPullRequest) -> some View {
         switch editor {
         case .edit:
-            PullRequestForm(mode: .edit, title: pr.title, description: pr.body) { title, description, _, _, _ in
-                try await service.edit(number: number, title: title, body: description)
+            PullRequestForm(
+                mode: .edit,
+                title: pr.title,
+                description: pr.body,
+                head: sourceBranch(pr),
+                base: pr.baseRefName,
+                canEditBase: pr.isOpen,
+                branches: remoteBranches,
+                loadBranches: pr.isOpen ? { try await service.branches() } : nil
+            ) { title, description, base, _, _ in
+                let newBase = pr.isOpen && base != pr.baseRefName ? base : nil
+                try await service.edit(number: number, title: title, body: description, base: newBase)
                 await refresh()
                 await onListChange()
             }
@@ -410,7 +427,7 @@ struct PullRequestDetailView: View {
                 try await service.requireCurrentRevision(pr)
                 try await service.addInlineComment(number: number, head: pr.headRefOid, file: path, line: line, side: side, body: body)
                 reloadID = UUID()
-                successMessage = "Line comment posted. View it in Conversation."
+                successMessage = "Line comment posted. View it in Comments."
             }
         case .reply(let comment):
             let login = comment.user?.login

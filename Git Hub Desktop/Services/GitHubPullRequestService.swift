@@ -12,145 +12,42 @@ struct GitHubPullRequestService {
     let path: String
     private let cli = GitHubCLIService()
 
-    private static let summaryFields = """
-    number title state isDraft updatedAt author { login }
-    """
+    private var graphQL: GitHubPullRequestGraphQL {
+        GitHubPullRequestGraphQL(repository: repository, path: path, cli: cli)
+    }
 
     func list(filter: GitHubPullRequestFilter, after cursor: String?) async throws -> GitHubPullRequestPage {
-        let query = """
-        query($owner: String!, $name: String!, $states: [PullRequestState!]!, $cursor: String) {
-          repository(owner: $owner, name: $name) {
-            pullRequests(first: 40, after: $cursor, states: $states, orderBy: {field: UPDATED_AT, direction: DESC}) {
-              nodes { \(Self.summaryFields) }
-              pageInfo { endCursor hasNextPage }
-            }
-          }
-        }
-        """
-        var fields = filter.states.flatMap { ["-f", "states[]=\($0)"] }
-        if let cursor { fields += ["-f", "cursor=\(cursor)"] }
-        let result = try await graphQL(query, fields: repositoryFields + fields, jq: ".data.repository.pullRequests")
-        return try decode(GitHubPullRequestPage.self, from: result)
+        try await graphQL.list(filter: filter, after: cursor)
     }
 
     func details(number: Int) async throws -> GitHubPullRequest {
-        let query = """
-        query($owner: String!, $name: String!, $number: Int!) {
-          viewer { login }
-          repository(owner: $owner, name: $name) {
-            pullRequest(number: $number) {
-              \(Self.summaryFields)
-              id url body createdAt headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid
-              reviewDecision mergeStateStatus viewerCanClose viewerCanReopen viewerCanUpdate
-              isInMergeQueue isMergeQueueEnabled viewerCanEnableAutoMerge viewerCanDisableAutoMerge
-              autoMergeRequest { mergeMethod }
-              additions deletions changedFiles
-              labels(first: 30) { totalCount nodes { name } }
-              assignees(first: 30) { totalCount nodes { login } }
-              milestone { name: title }
-              reviewRequests(first: 30) {
-                totalCount
-                nodes {
-                  requestedReviewer {
-                    ... on User { login }
-                    ... on Bot { login }
-                    ... on Team { name: slug }
-                    ... on EnterpriseTeam { name: slug }
-                    ... on Mannequin { login }
-                  }
-                }
-              }
-              repository { viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed }
-            }
-          }
-        }
-        """
-        let jq = ".data as $data | $data.repository.pullRequest | . + {viewerDidAuthor: (.author.login == $data.viewer.login)}"
-        let result = try await graphQL(query, fields: repositoryFields + ["-F", "number=\(number)"], jq: jq)
-        return try decode(GitHubPullRequest.self, from: result)
+        try await graphQL.details(number: number)
     }
 
     func checks(number: Int, head: String) async throws -> [GitHubPullRequestCheck] {
-        let query = """
-        query($owner: String!, $name: String!, $number: Int!, $head: GitObjectID!, $endCursor: String) {
-          repository(owner: $owner, name: $name) {
-            object(oid: $head) {
-              ... on Commit {
-                statusCheckRollup {
-                  contexts(first: 50, after: $endCursor) {
-                    nodes {
-                      ... on CheckRun {
-                        id name detailsUrl conclusion status isRequired(pullRequestNumber: $number)
-                        checkSuite { workflowRun { workflow { name } } }
-                      }
-                      ... on StatusContext { id context targetUrl state isRequired(pullRequestNumber: $number) }
-                    }
-                    pageInfo { endCursor hasNextPage }
-                  }
-                }
-              }
-            }
-          }
-        }
-        """
-        let result = try await graphQL(
-            query, fields: repositoryFields + ["-F", "number=\(number)", "-f", "head=\(head)"],
-            paginate: true
-        )
-        struct Page: Decodable {
-            let data: Payload
-            struct Payload: Decodable {
-                let repository: Repository
-                struct Repository: Decodable {
-                    let object: Commit?
-                    struct Commit: Decodable {
-                        let statusCheckRollup: Rollup?
-                        struct Rollup: Decodable {
-                            let contexts: Contexts
-                            struct Contexts: Decodable { let nodes: [GitHubPullRequestCheck?] }
-                        }
-                    }
-                }
-            }
-        }
-        let pages = try decode([Page].self, from: result)
-        guard pages.first?.data.repository.object != nil else {
-            throw GitHubPullRequestError.message("GitHub couldn’t find the reviewed commit. Refresh this pull request and try again.")
-        }
-        return pages.flatMap { $0.data.repository.object?.statusCheckRollup?.contexts.nodes.compactMap { $0 } ?? [] }
+        try await graphQL.checks(number: number, head: head)
     }
 
     func commits(number: Int) async throws -> [GitHubPullRequestCommit] {
-        let query = """
-        query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
-          repository(owner: $owner, name: $name) {
-            pullRequest(number: $number) {
-              commits(first: 100, after: $endCursor) {
-                nodes { commit { oid headline: messageHeadline url author { name date } } }
-                pageInfo { endCursor hasNextPage }
-              }
-            }
-          }
+        try await graphQL.commits(number: number)
+    }
+
+    func branches() async throws -> [String] {
+        struct Branch: Decodable { let name: String }
+        let branches: [Branch] = try await pages("branches")
+        return Array(Set(branches.map(\.name))).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    func commitDetails(_ oid: String) async throws -> GitHubPullRequestCommitDetails {
+        let pages: [GitHubPullRequestCommitDetails] = try await pagedResponse("commits/\(oid)")
+        guard let first = pages.first else {
+            throw GitHubPullRequestError.message("GitHub did not return commit details.")
         }
-        """
-        struct Page: Decodable {
-            let data: Payload
-            struct Payload: Decodable {
-                let repository: Repository
-                struct Repository: Decodable {
-                    let pullRequest: PullRequest
-                    struct PullRequest: Decodable {
-                        let commits: Commits
-                        struct Commits: Decodable {
-                            let nodes: [Node?]
-                            struct Node: Decodable { let commit: GitHubPullRequestCommit }
-                        }
-                    }
-                }
-            }
-        }
-        let response = try await graphQL(query, fields: repositoryFields + ["-F", "number=\(number)"], paginate: true)
-        return try decode([Page].self, from: response).flatMap { $0.data.repository.pullRequest.commits.nodes.compactMap { $0?.commit } }
+        return GitHubPullRequestCommitDetails(
+            commit: first.commit,
+            stats: first.stats,
+            files: pages.flatMap { $0.files ?? [] }
+        )
     }
 
     func files(for pr: GitHubPullRequest) async throws -> [GitHubPullRequestFile] {
@@ -182,43 +79,11 @@ struct GitHubPullRequestService {
     }
 
     func reviewThreads(number: Int) async throws -> [GitHubPullRequestThread] {
-        let query = """
-        query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
-          repository(owner: $owner, name: $name) {
-            pullRequest(number: $number) {
-              reviewThreads(first: 50, after: $endCursor) {
-                nodes {
-                  id isResolved isOutdated viewerCanReply viewerCanResolve viewerCanUnresolve
-                  comments(first: 1) { nodes { id } }
-                }
-                pageInfo { endCursor hasNextPage }
-              }
-            }
-          }
-        }
-        """
-        let result = try await graphQL(query, fields: repositoryFields + ["-F", "number=\(number)"], paginate: true)
-        struct Page: Decodable {
-            let data: Payload
-            struct Payload: Decodable {
-                let repository: Repository
-                struct Repository: Decodable {
-                    let pullRequest: PullRequest
-                    struct PullRequest: Decodable {
-                        let reviewThreads: Threads
-                        struct Threads: Decodable { let nodes: [GitHubPullRequestThread?] }
-                    }
-                }
-            }
-        }
-        return try decode([Page].self, from: result).flatMap { $0.data.repository.pullRequest.reviewThreads.nodes.compactMap { $0 } }
+        try await graphQL.reviewThreads(number: number)
     }
 
     func setThreadResolved(_ thread: GitHubPullRequestThread, resolved: Bool) async throws {
-        let mutation = resolved ? "resolveReviewThread" : "unresolveReviewThread"
-        let input = resolved ? "ResolveReviewThreadInput" : "UnresolveReviewThreadInput"
-        try await mutate("mutation($input: \(input)!) { \(mutation)(input: $input) { thread { id } } }",
-                         fields: ["-f", "input[threadId]=\(thread.id)"])
+        try await graphQL.setThreadResolved(thread, resolved: resolved)
     }
 
     func searchReviewers(_ query: String) async throws -> [GitHubPullRequestAuthor] {
@@ -253,8 +118,10 @@ struct GitHubPullRequestService {
         ])
     }
 
-    func edit(number: Int, title: String, body: String) async throws {
-        try await write("pulls/\(number)", method: "PATCH", fields: ["-f", "title=\(title)", "-f", "body=\(body)"])
+    func edit(number: Int, title: String, body: String, base: String?) async throws {
+        var fields = ["-f", "title=\(title)", "-f", "body=\(body)"]
+        if let base { fields += ["-f", "base=\(base)"] }
+        try await write("pulls/\(number)", method: "PATCH", fields: fields)
     }
 
     func setOpen(number: Int, open: Bool) async throws {
@@ -262,10 +129,7 @@ struct GitHubPullRequestService {
     }
 
     func setDraft(_ pr: GitHubPullRequest, draft: Bool) async throws {
-        let mutation = draft ? "convertPullRequestToDraft" : "markPullRequestReadyForReview"
-        let input = draft ? "ConvertPullRequestToDraftInput" : "MarkPullRequestReadyForReviewInput"
-        try await mutate("mutation($input: \(input)!) { \(mutation)(input: $input) { pullRequest { id } } }",
-                         fields: ["-f", "input[pullRequestId]=\(pr.id)"])
+        try await graphQL.setDraft(pr, draft: draft)
     }
 
     func merge(_ pr: GitHubPullRequest, method: GitHubPullRequestMergeMethod) async throws {
@@ -278,25 +142,15 @@ struct GitHubPullRequestService {
     }
 
     func enableAutoMerge(_ pr: GitHubPullRequest, method: GitHubPullRequestMergeMethod?) async throws {
-        var fields = ["-f", "input[pullRequestId]=\(pr.id)", "-f", "input[expectedHeadOid]=\(pr.headRefOid)"]
-        if let method { fields += ["-f", "input[mergeMethod]=\(method.rawValue.uppercased())"] }
-        try await mutate("mutation($input: EnablePullRequestAutoMergeInput!) { enablePullRequestAutoMerge(input: $input) { pullRequest { id } } }",
-                         fields: fields)
+        try await graphQL.enableAutoMerge(pr, method: method)
     }
 
     func disableAutoMerge(_ pr: GitHubPullRequest) async throws {
-        try await mutate("mutation($input: DisablePullRequestAutoMergeInput!) { disablePullRequestAutoMerge(input: $input) { pullRequest { id } } }",
-                         fields: ["-f", "input[pullRequestId]=\(pr.id)"])
+        try await graphQL.disableAutoMerge(pr)
     }
 
     func setQueued(_ pr: GitHubPullRequest, queued: Bool) async throws {
-        if queued {
-            try await mutate("mutation($input: EnqueuePullRequestInput!) { enqueuePullRequest(input: $input) { mergeQueueEntry { id } } }",
-                             fields: ["-f", "input[pullRequestId]=\(pr.id)", "-f", "input[expectedHeadOid]=\(pr.headRefOid)"])
-        } else {
-            try await mutate("mutation($input: DequeuePullRequestInput!) { dequeuePullRequest(input: $input) { mergeQueueEntry { id } } }",
-                             fields: ["-f", "input[id]=\(pr.id)"])
-        }
+        try await graphQL.setQueued(pr, queued: queued)
     }
 
     func create(title: String, body: String, base: String, head: String, draft: Bool) async throws -> Int {
@@ -308,39 +162,22 @@ struct GitHubPullRequestService {
         return try decode(Created.self, from: result).number
     }
 
-    private var repositoryFields: [String] {
-        let parts = repository.nameWithOwner.split(separator: "/", maxSplits: 1).map(String.init)
-        return ["-f", "owner=\(parts.first ?? "")", "-f", "name=\(parts.last ?? "")"]
-    }
-
     private func api(_ endpoint: String, arguments: [String] = []) async throws -> GitHubCLIResult {
         try await cli.run(["api", "repos/\(repository.nameWithOwner)/\(endpoint)", "--hostname", repository.hostname] + arguments, at: path)
     }
 
-    private func graphQL(
-        _ query: String,
-        fields: [String],
-        jq: String? = nil,
-        paginate: Bool = false
-    ) async throws -> GitHubCLIResult {
-        var args = ["api", "graphql", "--hostname", repository.hostname, "-f", "query=\(query)"] + fields
-        if let jq { args += ["--jq", jq] }
-        if paginate { args += ["--paginate", "--slurp"] }
-        return try await cli.run(args, at: path)
+    private func pages<Item: Decodable>(_ endpoint: String) async throws -> [Item] {
+        let pages: [[Item]] = try await pagedResponse(endpoint)
+        return pages.flatMap { $0 }
     }
 
-    private func pages<Item: Decodable>(_ endpoint: String) async throws -> [Item] {
+    private func pagedResponse<Page: Decodable>(_ endpoint: String) async throws -> [Page] {
         let result = try await api("\(endpoint)?per_page=100", arguments: ["--paginate", "--slurp"])
-        return try decode([[Item]].self, from: result).flatMap { $0 }
+        return try decode([Page].self, from: result)
     }
 
     private func write(_ endpoint: String, method: String, fields: [String]) async throws {
         let result = try await api(endpoint, arguments: ["--method", method, "--silent"] + fields)
-        try result.requireSuccess()
-    }
-
-    private func mutate(_ query: String, fields: [String]) async throws {
-        let result = try await graphQL(query, fields: fields)
         try result.requireSuccess()
     }
 }

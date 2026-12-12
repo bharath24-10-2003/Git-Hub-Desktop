@@ -4,7 +4,6 @@ struct GitHubPullRequestsView: View {
     let repo: Repo
     let currentBranch: String
     let remoteBranches: [String]
-    let presentCreation: (PullRequestCreation) -> Void
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -20,46 +19,67 @@ struct GitHubPullRequestsView: View {
     @State private var retryFirstPage = true
     @State private var requestID = UUID()
     @State private var refreshID = UUID()
+    @State private var showingCreation = false
+    @State private var creatingPullRequest = false
     @State private var pendingCreatedNumber: Int?
     @State private var navigation: [Int: PullRequestNavigation] = [:]
     @State private var commentDrafts: [Int: String] = [:]
 
     var body: some View {
-        GeometryReader { geometry in
-            if geometry.size.width >= 780 {
-                HSplitView {
+        NavigationStack {
+            GeometryReader { geometry in
+                if geometry.size.width >= 780 {
+                    HSplitView {
+                        listPane
+                            .frame(minWidth: 230, idealWidth: 295, maxWidth: 380)
+                        detailPane(compact: false)
+                            .frame(minWidth: 440, maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                } else if selection != nil {
+                    detailPane(compact: true, compactFiles: geometry.size.width < 720)
+                } else {
                     listPane
-                        .frame(minWidth: 230, idealWidth: 295, maxWidth: 380)
-                    detailPane(compact: false)
-                        .frame(minWidth: 440, maxWidth: .infinity, maxHeight: .infinity)
                 }
-            } else if selection != nil {
-                detailPane(compact: true, compactFiles: geometry.size.width < 720)
-            } else {
-                listPane
+            }
+            .navigationDestination(isPresented: $showingCreation) {
+                if let service {
+                    PullRequestForm(
+                        mode: .create,
+                        repository: service.repository.nameWithOwner,
+                        head: currentBranch.isEmpty ? repo.currentBranch : currentBranch,
+                        base: service.repository.defaultBranchRef?.name ?? "",
+                        branches: remoteBranches,
+                        loadBranches: { try await service.branches() },
+                        onDismiss: { showingCreation = false }
+                    ) { title, description, base, head, draft in
+                        guard !creatingPullRequest else {
+                            throw GitHubPullRequestError.message("A pull request is already being created.")
+                        }
+                        creatingPullRequest = true
+                        defer { creatingPullRequest = false }
+                        let number = try await service.create(title: title, body: description, base: base, head: head, draft: draft)
+                        await didCreatePullRequest(number)
+                    }
+                }
             }
         }
+        .buttonBorderShape(.capsule)
         .focusedSceneValue(\.pullRequestActions, windowActions)
         .task(id: filter) { await load(reset: true) }
     }
 
     private var windowActions: PullRequestWindowActions {
         PullRequestWindowActions(
-            canCreate: repository != nil,
-            canRefresh: !loading,
+            canCreate: repository != nil && !showingCreation && !creatingPullRequest,
+            canRefresh: !loading && !showingCreation,
             newPullRequest: { openCreation() },
             refresh: { refreshCurrentView() }
         )
     }
 
     private func openCreation() {
-        guard let service else { return }
-        presentCreation(PullRequestCreation(
-            service: service,
-            head: currentBranch.isEmpty ? repo.currentBranch : currentBranch,
-            branches: remoteBranches,
-            onCreated: didCreatePullRequest
-        ))
+        guard repository != nil, !creatingPullRequest else { return }
+        showingCreation = true
     }
 
     private func didCreatePullRequest(_ number: Int) async {
@@ -100,7 +120,7 @@ struct GitHubPullRequestsView: View {
                     .disabled(loading)
                     Button("New Pull Request", systemImage: "plus", action: openCreation)
                         .help("New Pull Request")
-                        .disabled(repository == nil)
+                        .disabled(repository == nil || creatingPullRequest)
                 }
                 .labelStyle(.iconOnly)
                 .controlSize(.large)
@@ -140,7 +160,7 @@ struct GitHubPullRequestsView: View {
                 List(selection: $selection) {
                     ForEach(visibleItems) { item in
                         let status = PullRequestStatus.lifecycle(item.displayState)
-                        HStack(alignment: .top, spacing: 9) {
+                        HStack(alignment: .center, spacing: 9) {
                             Image(systemName: status.icon)
                                 .font(.body.weight(.semibold))
                                 .foregroundStyle(selection == item.number || contrast == .increased
@@ -211,6 +231,7 @@ struct GitHubPullRequestsView: View {
                     service: service,
                     number: selection,
                     refreshID: refreshID,
+                    remoteBranches: remoteBranches,
                     navigation: Binding(
                         get: { navigation[selection, default: PullRequestNavigation()] },
                         set: { navigation[selection] = $0 }

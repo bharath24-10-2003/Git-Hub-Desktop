@@ -11,54 +11,30 @@ import Combine
 struct ContentView: View {
 
     @Bindable var coordinator: AppCoordinator
-    @State private var pullRequestCreation: PullRequestCreation?
     @Environment(\.scenePhase) private var scenePhase
     let backgroundFetchTimer = Timer.publish(every: 300, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        ZStack {
-            NavigationSplitView {
-                Sidebar(
-                    selectedRepo: $coordinator.viewModel.selectedRepo,
-                    selectedSection: $coordinator.viewModel.activeSection,
-                    repos: coordinator.viewModel.store.repos,
+        NavigationSplitView {
+            Sidebar(
+                selectedRepo: $coordinator.viewModel.selectedRepo,
+                selectedSection: $coordinator.viewModel.activeSection,
+                repos: coordinator.viewModel.store.repos,
+                viewModel: coordinator.viewModel,
+                coordinator: coordinator
+            )
+        } detail: {
+            RepositoryDetailLayout(
+                repo: coordinator.viewModel.selectedRepo,
+                viewModel: coordinator.viewModel,
+                coordinator: coordinator
+            ) {
+                BodyView(
+                    repo: coordinator.viewModel.selectedRepo,
+                    section: $coordinator.viewModel.activeSection,
                     viewModel: coordinator.viewModel,
                     coordinator: coordinator
                 )
-            } detail: {
-                RepositoryDetailLayout(
-                    repo: coordinator.viewModel.selectedRepo,
-                    viewModel: coordinator.viewModel,
-                    coordinator: coordinator
-                ) {
-                    BodyView(
-                        repo: coordinator.viewModel.selectedRepo,
-                        section: $coordinator.viewModel.activeSection,
-                        viewModel: coordinator.viewModel,
-                        coordinator: coordinator,
-                        presentPullRequestCreation: presentPullRequestCreation
-                    )
-                }
-            }
-            .opacity(pullRequestCreation == nil ? 1 : 0)
-            .allowsHitTesting(pullRequestCreation == nil)
-            .disabled(pullRequestCreation != nil)
-            .accessibilityHidden(pullRequestCreation != nil)
-
-            if let creation = pullRequestCreation {
-                PullRequestForm(
-                    mode: .create,
-                    repository: creation.service.repository.nameWithOwner,
-                    head: creation.head,
-                    base: creation.service.repository.defaultBranchRef?.name ?? "",
-                    branches: creation.branches,
-                    onDismiss: { pullRequestCreation = nil }
-                ) { title, description, base, head, draft in
-                    let number = try await creation.service.create(title: title, body: description, base: base, head: head, draft: draft)
-                    await creation.onCreated(number)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .toolbar(removing: .sidebarToggle)
             }
         }
         .sheet(item: $coordinator.activeSheet) { sheet in
@@ -160,11 +136,6 @@ struct ContentView: View {
                 }
             }
         }
-    }
-
-    private func presentPullRequestCreation(_ creation: PullRequestCreation) {
-        guard pullRequestCreation == nil else { return }
-        pullRequestCreation = creation
     }
 }
 

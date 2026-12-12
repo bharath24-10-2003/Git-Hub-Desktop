@@ -1,12 +1,5 @@
 import SwiftUI
 
-struct PullRequestCreation {
-    let service: GitHubPullRequestService
-    let head: String
-    let branches: [String]
-    let onCreated: (Int) async -> Void
-}
-
 struct PullRequestForm: View {
     enum Mode { case create, edit }
 
@@ -16,7 +9,9 @@ struct PullRequestForm: View {
 
     let mode: Mode
     let repository: String?
+    let canEditBase: Bool
     let branches: [String]
+    let loadBranches: (() async throws -> [String])?
     let onDismiss: (() -> Void)?
     let save: (String, String, String, String, Bool) async throws -> Void
 
@@ -27,20 +22,25 @@ struct PullRequestForm: View {
     @State private var draft = false
     @State private var saving = false
     @State private var error: String?
+    @State private var publishedBranches: [String]?
+    @State private var branchLoadFailed = false
     @FocusState private var titleFocused: Bool
 
     init(
         mode: Mode, repository: String? = nil, title: String = "", description: String = "",
-        head: String = "", base: String = "", branches: [String] = [], onDismiss: (() -> Void)? = nil,
+        head: String = "", base: String = "", canEditBase: Bool = true, branches: [String] = [],
+        loadBranches: (() async throws -> [String])? = nil, onDismiss: (() -> Void)? = nil,
         save: @escaping (String, String, String, String, Bool) async throws -> Void
     ) {
         self.mode = mode
         self.repository = repository
+        self.canEditBase = canEditBase
         self.branches = Array(Set(branches.compactMap { branch in
             let pieces = branch.split(separator: "/", maxSplits: 1)
             guard let name = pieces.last, name != "HEAD" else { return nil }
             return String(name)
         })).sorted()
+        self.loadBranches = loadBranches
         self.onDismiss = onDismiss
         self.save = save
         _title = State(initialValue: title)
@@ -79,11 +79,14 @@ struct PullRequestForm: View {
                     }
                 }
             } else {
-                VStack(alignment: .leading, spacing: 18) {
-                    titleField
-                    descriptionEditor
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        titleField
+                        if canEditBase { branchSettings }
+                        descriptionEditor
+                    }
+                    .padding(20)
                 }
-                .padding(20)
             }
         }
         .frame(
@@ -93,7 +96,18 @@ struct PullRequestForm: View {
             idealHeight: mode == .edit ? 510 : nil
         )
         .background(Color(nsColor: .windowBackgroundColor))
-        .task { titleFocused = true }
+        .task {
+            titleFocused = true
+            guard let loadBranches else { return }
+            do {
+                let names = try await loadBranches()
+                guard !Task.isCancelled else { return }
+                publishedBranches = names
+            } catch {
+                guard !Task.isCancelled else { return }
+                branchLoadFailed = true
+            }
+        }
         .interactiveDismissDisabled(saving)
     }
 
@@ -228,48 +242,36 @@ struct PullRequestForm: View {
     private var branchSettings: some View {
         PullRequestPanel {
             VStack(alignment: .leading, spacing: 14) {
-                Label("Branches", systemImage: "arrow.triangle.branch")
-                    .font(.title3.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
+                if mode == .create {
+                    Label("Branches", systemImage: "arrow.triangle.branch")
+                        .font(.title3.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
 
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Compare Branch")
-                        .font(.callout.weight(.semibold))
-                    TextField("Compare Branch", text: $head, prompt: Text("branch or owner:branch"))
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(.body, design: .monospaced))
-                        .help(head)
+                    PullRequestBranchField(
+                        title: "Compare Branch",
+                        prompt: "branch or owner:branch",
+                        branches: publishedBranches ?? branches,
+                        branch: $head
+                    )
                 }
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Base Branch")
-                        .font(.callout.weight(.semibold))
-                    HStack(spacing: 6) {
-                        TextField("Base Branch", text: $base)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(.body, design: .monospaced))
-                            .help(base)
-                        if !branches.isEmpty {
-                            Menu {
-                                ForEach(branches, id: \.self) { branch in
-                                    Button(branch) { base = branch }
-                                }
-                            } label: {
-                                Label("Choose Base Branch", systemImage: "list.bullet")
-                            }
-                            .labelStyle(.iconOnly)
-                            .fixedSize()
-                            .help("Choose Base Branch")
-                        }
-                    }
+                PullRequestBranchField(
+                    title: "Base Branch",
+                    prompt: "Destination branch",
+                    branches: publishedBranches ?? branches,
+                    branch: $base
+                )
+                if branchLoadFailed {
+                    Text("GitHub’s branch list is unavailable. You can search local branches or enter a branch name.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
-                PullRequestSectionRule()
-                if !head.trimmed.isEmpty && head.trimmed == base.trimmed {
-                    Label("Choose a compare branch different from the base branch.", systemImage: "exclamationmark.triangle")
+                if branchesMatch {
+                    Label("Choose different base and compare branches.", systemImage: "exclamationmark.triangle")
                         .font(.callout)
                         .foregroundStyle(contrast == .increased ? Color.primary : PullRequestTone.caution.color(in: scheme))
                         .fixedSize(horizontal: false, vertical: true)
-                } else {
+                } else if mode == .create {
+                    PullRequestSectionRule()
                     Text("Publish the compare branch to GitHub before opening the pull request.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -297,8 +299,12 @@ struct PullRequestForm: View {
     }
 
     private var valid: Bool {
-        !title.trimmed.isEmpty && (mode == .edit || (!base.trimmed.isEmpty && !head.trimmed.isEmpty && base.trimmed != head.trimmed))
+        !title.trimmed.isEmpty &&
+            (mode == .edit || !head.trimmed.isEmpty) &&
+            (!canEditBase || (!base.trimmed.isEmpty && !branchesMatch))
     }
+
+    private var branchesMatch: Bool { !head.trimmed.isEmpty && head.trimmed == base.trimmed }
 
     private func close() {
         if let onDismiss {
@@ -319,6 +325,84 @@ struct PullRequestForm: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+private struct PullRequestBranchField: View {
+    let title: String
+    let prompt: String
+    let branches: [String]
+    @Binding var branch: String
+
+    @State private var showsBranches = false
+    @State private var search = ""
+    @FocusState private var searchFocused: Bool
+
+    private var matches: [String] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty ? branches : branches.filter { $0.localizedStandardContains(query) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.callout.weight(.semibold))
+            HStack(spacing: 6) {
+                TextField(title, text: $branch, prompt: Text(prompt))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                    .help(branch)
+                Button("Search \(title)", systemImage: "magnifyingglass") {
+                    search = ""
+                    showsBranches.toggle()
+                }
+                .labelStyle(.iconOnly)
+                .help("Search \(title)")
+                .popover(isPresented: $showsBranches, arrowEdge: .bottom) {
+                    branchPicker
+                }
+            }
+        }
+    }
+
+    private var branchPicker: some View {
+        VStack(spacing: 0) {
+            TextField("Search \(title)", text: $search, prompt: Text("Search branches"))
+                .textFieldStyle(.roundedBorder)
+                .focused($searchFocused)
+                .padding(10)
+                .onSubmit {
+                    if let first = matches.first { choose(first) }
+                }
+
+            if matches.isEmpty {
+                ContentUnavailableView("No Matching Branches", systemImage: "magnifyingglass")
+            } else {
+                List(matches, id: \.self) { name in
+                    Button {
+                        choose(name)
+                    } label: {
+                        HStack {
+                            Text(name).font(.system(.body, design: .monospaced))
+                            Spacer(minLength: 4)
+                            if name == branch {
+                                Image(systemName: "checkmark").accessibilityHidden(true)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .listStyle(.inset)
+                .accessibilityLabel(title)
+            }
+        }
+        .frame(width: 365, height: 300)
+        .task { searchFocused = true }
+    }
+
+    private func choose(_ name: String) {
+        branch = name
+        showsBranches = false
     }
 }
 
@@ -459,7 +543,7 @@ struct PullRequestReviewersSheet: View {
                         Button("Remove Request") {
                             Task { await update(person.displayName, team: person.login == nil, request: false) }
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.bordered)
                         .accessibilityLabel("Remove review request for \(person.displayName)")
                         .disabled(saving)
                     }

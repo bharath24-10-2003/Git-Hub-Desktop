@@ -52,34 +52,118 @@ struct PullRequestCommitsPane: View {
     let pr: GitHubPullRequest
     let reloadID: UUID
 
-    var body: some View {
-        PullRequestResource(revision: reloadID, loadingLabel: "Commits", load: { try await service.commits(number: pr.number) }) { commits in
-            if commits.isEmpty {
-                ContentUnavailableView("No Commits", systemImage: "point.3.connected.trianglepath.dotted")
-            } else {
-                List(commits) { commit in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Link(commit.headline, destination: commit.url)
-                            .font(.title3.weight(.semibold))
-                            .lineLimit(2)
+    @State private var selectedCommit: GitHubPullRequestCommit?
 
-                        HStack(spacing: 9) {
-                            Text(commit.oid.prefix(7))
-                                .font(.system(.subheadline, design: .monospaced).weight(.medium))
-                                .textSelection(.enabled)
-                                .fixedSize()
-                            if let author = commit.author {
-                                Text("\(author.name ?? "Unknown author") · \(author.date.formatted(date: .abbreviated, time: .omitted))")
-                                    .font(.subheadline)
-                                    .lineLimit(1)
+    var body: some View {
+        if let selectedCommit {
+            commitDetail(selectedCommit)
+                .id(selectedCommit.oid)
+        } else {
+            PullRequestResource(revision: reloadID, loadingLabel: "Commits", load: { try await service.commits(number: pr.number) }) { commits in
+                if commits.isEmpty {
+                    ContentUnavailableView("No Commits", systemImage: "point.3.connected.trianglepath.dotted")
+                } else {
+                    List(commits) { commit in
+                        Button {
+                            selectedCommit = commit
+                        } label: {
+                            HStack {
+                                commitTitle(commit)
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.right")
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
-                        .foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
+                        .padding(.vertical, 5)
                     }
-                    .padding(.vertical, 5)
+                    .listStyle(.inset)
+                    .accessibilityLabel("Pull Request Commits")
                 }
-                .listStyle(.inset)
-                .accessibilityLabel("Pull Request Commits")
+            }
+        }
+    }
+
+    private func commitTitle(_ commit: GitHubPullRequestCommit) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(commit.headline)
+                .font(.title3.weight(.semibold))
+                .lineLimit(2)
+            HStack(spacing: 9) {
+                Text(commit.oid.prefix(7))
+                    .font(.system(.subheadline, design: .monospaced).weight(.medium))
+                    .fixedSize()
+                if let author = commit.author {
+                    let attribution = [author.name, author.date?.formatted(date: .abbreviated, time: .omitted)]
+                        .compactMap { $0 }
+                        .joined(separator: " · ")
+                    Text(attribution)
+                        .font(.subheadline)
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private func commitDetail(_ commit: GitHubPullRequestCommit) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Button("Commits", systemImage: "chevron.left") { selectedCommit = nil }
+                    Spacer()
+                    Link("Open on GitHub", destination: commit.url).font(.callout)
+                }
+                commitTitle(commit).accessibilityAddTraits(.isHeader)
+            }
+            .padding(12)
+            PullRequestSectionRule()
+
+            PullRequestResource(revision: reloadID, loadingLabel: "Commit", load: { try await service.commitDetails(commit.oid) }) { details in
+                PullRequestCommitContents(details: details)
+            }
+        }
+    }
+}
+
+private struct PullRequestCommitContents: View {
+    let details: GitHubPullRequestCommitDetails
+    @State private var file: String?
+
+    private var messageBody: String {
+        details.commit.message.split(separator: "\n", maxSplits: 1).dropFirst().first
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !messageBody.isEmpty {
+                DisclosureGroup("Commit Message") {
+                    ScrollView {
+                        Text(details.commit.message)
+                            .font(.system(.body, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 140)
+                    .padding(.top, 4)
+                }
+                .padding(12)
+                PullRequestSectionRule()
+            }
+
+            if let files = details.files, !files.isEmpty {
+                PullRequestFileBrowser(
+                    files: files, total: files.count,
+                    additions: details.stats?.additions ?? files.reduce(0) { $0 + $1.additions },
+                    deletions: details.stats?.deletions ?? files.reduce(0) { $0 + $1.deletions },
+                    selectedFile: $file
+                )
+            } else {
+                ContentUnavailableView("No Changed Files", systemImage: "doc")
             }
         }
     }
@@ -113,11 +197,21 @@ struct PullRequestChecksPane: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, PullRequestAppearance.detailInset)
                     .padding(.vertical, 12)
-                    Divider()
-                    List(checks.sorted { ($0.isRequired ? 0 : 1, $0.name, $0.id) < ($1.isRequired ? 0 : 1, $1.name, $1.id) }) { check in
-                        checkRow(check)
+                    PullRequestSectionRule()
+                    let ordered = checks.sorted {
+                        ($0.isRequired ? 0 : 1, $0.name, $0.id) < ($1.isRequired ? 0 : 1, $1.name, $1.id)
                     }
-                    .listStyle(.inset)
+                    List(ordered) { check in
+                        VStack(spacing: 0) {
+                            checkRow(check)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.vertical, 7)
+                            if ordered.last?.id != check.id { PullRequestSectionRule() }
+                        }
+                        .listRowInsets(EdgeInsets(top: 0, leading: PullRequestAppearance.detailInset, bottom: 0, trailing: PullRequestAppearance.detailInset))
+                        .listRowSeparator(.hidden)
+                    }
+                    .listStyle(.plain)
                     .accessibilityLabel("Pull Request Checks")
                 }
             }
@@ -177,7 +271,6 @@ struct PullRequestFilesPane: View {
     let canComment: Bool
     @Binding var selectedFile: String?
     let addComment: (String, Int, String) -> Void
-    @State private var search = ""
 
     var body: some View {
         PullRequestResource(revision: reloadID, loadingLabel: "Files", load: { try await service.files(for: pr) }) { files in
@@ -200,7 +293,11 @@ struct PullRequestFilesPane: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(10)
                         }
-                        fileWorkspace(files)
+
+                        PullRequestFileBrowser(
+                            files: files, total: pr.changedFiles, additions: pr.additions, deletions: pr.deletions,
+                            selectedFile: $selectedFile, addComment: canComment ? addComment : nil
+                        )
                     }
                 }
             }
@@ -211,13 +308,33 @@ struct PullRequestFilesPane: View {
             }
         }
     }
+}
 
-    private func fileWorkspace(_ files: [GitHubPullRequestFile]) -> some View {
+private struct PullRequestFileBrowser: View {
+    let files: [GitHubPullRequestFile]
+    let total: Int
+    let additions: Int
+    let deletions: Int
+    @Binding var selectedFile: String?
+    var addComment: ((String, Int, String) -> Void)?
+
+    @State private var search = ""
+    @FocusState private var focus: Focus?
+
+    private enum Focus { case list, preview }
+
+    private var visible: [GitHubPullRequestFile] {
+        search.isEmpty ? files : files.filter {
+            $0.filename.localizedStandardContains(search) || ($0.previousFilename?.localizedStandardContains(search) ?? false)
+        }
+    }
+
+    var body: some View {
         GeometryReader { geometry in
             let file = files.first { $0.filename == selectedFile }
             if geometry.size.width >= 720 {
                 HSplitView {
-                    fileList(files).frame(minWidth: 190, idealWidth: 235, maxWidth: 310)
+                    fileList.frame(minWidth: 190, idealWidth: 235, maxWidth: 310)
                     if let file {
                         fileDetail(file, compact: false).frame(minWidth: 340)
                     } else {
@@ -227,22 +344,31 @@ struct PullRequestFilesPane: View {
                 }
             } else if let file {
                 fileDetail(file, compact: true)
+                    .focusable(interactions: .edit)
+                    .focused($focus, equals: .preview)
+                    .focusEffectDisabled()
+                    .defaultFocus($focus, .preview)
+                    .task {
+                        await Task.yield()
+                        focus = .preview
+                    }
+                    .onKeyPress(keys: [.upArrow, .downArrow]) { event in
+                        moveSelection(by: event.key == .upArrow ? -1 : 1)
+                        return .handled
+                    }
             } else {
-                fileList(files)
+                fileList
             }
         }
     }
 
-    private func fileList(_ files: [GitHubPullRequestFile]) -> some View {
-        let visible = search.isEmpty ? files : files.filter {
-            $0.filename.localizedStandardContains(search) || ($0.previousFilename?.localizedStandardContains(search) ?? false)
-        }
-        return VStack(alignment: .leading, spacing: 0) {
+    private var fileList: some View {
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("\(pr.changedFiles) files")
+                Text("\(total) files")
                     .font(.headline)
                 Spacer()
-                PullRequestChangeCounts(additions: pr.additions, deletions: pr.deletions)
+                PullRequestChangeCounts(additions: additions, deletions: deletions)
             }
             .padding([.top, .horizontal], 10)
             TextField("Filter changed files", text: $search)
@@ -284,6 +410,8 @@ struct PullRequestFilesPane: View {
                 }
                 .listStyle(.inset)
                 .accessibilityLabel("Changed Files")
+                .focused($focus, equals: .list)
+                .task { focus = .list }
             }
         }
     }
@@ -292,8 +420,17 @@ struct PullRequestFilesPane: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 5) {
                 if compact {
-                    Button("Changed Files", systemImage: "chevron.left") { selectedFile = nil }
-                        .keyboardShortcut("[", modifiers: .command)
+                    HStack {
+                        Button("Changed Files", systemImage: "chevron.left") { selectedFile = nil }
+                            .keyboardShortcut("[", modifiers: .command)
+                        Spacer()
+                        Button("Previous File", systemImage: "chevron.up") { moveSelection(by: -1) }
+                            .disabled(adjacentFile(by: -1) == nil)
+                            .labelStyle(.iconOnly)
+                        Button("Next File", systemImage: "chevron.down") { moveSelection(by: 1) }
+                            .disabled(adjacentFile(by: 1) == nil)
+                            .labelStyle(.iconOnly)
+                    }
                 }
                 Text(file.filename)
                     .font(.system(.title3, design: .monospaced).weight(.semibold))
@@ -311,11 +448,23 @@ struct PullRequestFilesPane: View {
             }
             .padding(10)
             Divider()
-            PullRequestPatchView(file: file, canComment: canComment) { line, side in
-                addComment(file.filename, line, side)
+            PullRequestPatchView(file: file, canComment: addComment != nil) { line, side in
+                addComment?(file.filename, line, side)
             }
             .id(file.filename)
         }
+    }
+
+    private func adjacentFile(by offset: Int) -> String? {
+        guard let selectedFile else { return nil }
+        let candidates = visible.contains(where: { $0.id == selectedFile }) ? visible : files
+        guard let index = candidates.firstIndex(where: { $0.id == selectedFile }),
+              candidates.indices.contains(index + offset) else { return nil }
+        return candidates[index + offset].id
+    }
+
+    private func moveSelection(by offset: Int) {
+        if let next = adjacentFile(by: offset) { selectedFile = next }
     }
 }
 

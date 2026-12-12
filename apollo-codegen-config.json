@@ -1,0 +1,45 @@
+{
+  "schemaNamespace": "GitHubGraphQL",
+  "input": {
+    "operationSearchPaths": [
+      "./GraphQL/Queries/**/*.graphql"
+    ],
+    "schemaSearchPaths": [
+      "./GraphQL/schema.graphqls"
+    ]
+  },
+  "output": {
+    "testMocks": {
+      "none": {}
+    },
+    "schemaTypes": {
+      "path": "./GitHubGraphQL",
+      "moduleType": {
+        "swiftPackage": {}
+      }
+    },
+    "operations": {
+      "inSchemaModule": {}
+    }
+  },
+  "options": {
+    "pruneGeneratedFiles": true,
+    "reduceGeneratedSchemaTypes": true,
+    "schemaDocumentation": "exclude"
+  },
+  "schemaDownload": {
+    "downloadMethod": {
+      "introspection": {
+        "endpointURL": "https://api.github.com/graphql",
+        "httpMethod": {
+          "POST": {}
+        },
+        "includeDeprecatedInputValues": false,
+        "outputFormat": "SDL"
+      }
+    },
+    "downloadTimeout": 60,
+    "headers": [],
+    "outputPath": "./GraphQL/schema.graphqls"
+  }
+}

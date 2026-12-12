@@ -12,6 +12,15 @@
   },
   "packages": [
     {
+      "kind": "local",
+      "path": "GitHubGraphQL",
+    }, {
+      "kind": "remote",
+      "repository": "https://github.com/apollographql/apollo-ios.git",
+      "version": {
+        "version": "2.6.0",
+      },
+    }, {
       "kind": "remote",
       "repository": "https://github.com/smittytone/HighlighterSwift.git",
       "version": {
@@ -48,8 +57,20 @@
       ],
       "package-product-members": [
         {
+          "package": "GitHubGraphQL",
+          "product-name": "GitHubGraphQL",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
           "package": "HighlighterSwift",
           "product-name": "Highlighter",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "apollo-ios",
+          "product-name": "Apollo",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "apollo-ios",
+          "product-name": "ApolloAPI",
           "build-phase": { "build-phase": "frameworks" },
         }, {
           "package": "swift-markdown-ui",

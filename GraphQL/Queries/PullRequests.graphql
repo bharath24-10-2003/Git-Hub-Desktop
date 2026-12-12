@@ -1,0 +1,147 @@
+fragment PullRequestSummaryFields on PullRequest {
+  number
+  title
+  state
+  isDraft
+  updatedAt
+  author { login }
+}
+
+fragment PullRequestPageInfo on PageInfo {
+  endCursor
+  hasNextPage
+}
+
+query PullRequestList($owner: String!, $name: String!, $states: [PullRequestState!]!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 40, after: $cursor, states: $states, orderBy: { field: UPDATED_AT, direction: DESC }) {
+      nodes { ...PullRequestSummaryFields }
+      pageInfo { ...PullRequestPageInfo }
+    }
+  }
+}
+
+query PullRequestDetails($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      ...PullRequestSummaryFields
+      id
+      url
+      body
+      createdAt
+      headRefOid
+      headRefName
+      headRepository { nameWithOwner }
+      baseRefName
+      baseRefOid
+      reviewDecision
+      mergeStateStatus
+      viewerCanClose
+      viewerCanReopen
+      viewerCanUpdate
+      isInMergeQueue
+      isMergeQueueEnabled
+      viewerCanEnableAutoMerge
+      viewerCanDisableAutoMerge
+      autoMergeRequest { mergeMethod }
+      additions
+      deletions
+      changedFiles
+      labels(first: 30) { totalCount nodes { name } }
+      assignees(first: 30) { totalCount nodes { login } }
+      milestone { name: title }
+      reviewRequests(first: 30) {
+        totalCount
+        nodes {
+          requestedReviewer {
+            ... on User { login }
+            ... on Bot { login }
+            ... on Team { name: slug }
+            ... on EnterpriseTeam { name: slug }
+            ... on Mannequin { login }
+          }
+        }
+      }
+      repository { viewerPermission mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed }
+    }
+  }
+}
+
+query PullRequestChecks($owner: String!, $name: String!, $number: Int!, $head: GitObjectID!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $head) {
+      ... on Commit {
+        statusCheckRollup {
+          contexts(first: 50, after: $cursor) {
+            nodes {
+              ... on CheckRun {
+                id name detailsUrl conclusion status isRequired(pullRequestNumber: $number)
+                checkSuite { workflowRun { workflow { name } } }
+              }
+              ... on StatusContext { id context targetUrl state isRequired(pullRequestNumber: $number) }
+            }
+            pageInfo { ...PullRequestPageInfo }
+          }
+        }
+      }
+    }
+  }
+}
+
+query PullRequestCommits($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      commits(first: 100, after: $cursor) {
+        nodes { commit { oid headline: messageHeadline url author { name date } } }
+        pageInfo { ...PullRequestPageInfo }
+      }
+    }
+  }
+}
+
+query PullRequestReviewThreads($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 50, after: $cursor) {
+        nodes {
+          id isResolved isOutdated viewerCanReply viewerCanResolve viewerCanUnresolve
+          comments(first: 1) { nodes { id } }
+        }
+        pageInfo { ...PullRequestPageInfo }
+      }
+    }
+  }
+}
+
+mutation ResolvePullRequestThread($input: ResolveReviewThreadInput!) {
+  resolveReviewThread(input: $input) { thread { id } }
+}
+
+mutation UnresolvePullRequestThread($input: UnresolveReviewThreadInput!) {
+  unresolveReviewThread(input: $input) { thread { id } }
+}
+
+mutation ConvertPullRequestToDraft($input: ConvertPullRequestToDraftInput!) {
+  convertPullRequestToDraft(input: $input) { pullRequest { id } }
+}
+
+mutation MarkPullRequestReady($input: MarkPullRequestReadyForReviewInput!) {
+  markPullRequestReadyForReview(input: $input) { pullRequest { id } }
+}
+
+mutation EnablePullRequestAutoMerge($input: EnablePullRequestAutoMergeInput!) {
+  enablePullRequestAutoMerge(input: $input) { pullRequest { id } }
+}
+
+mutation DisablePullRequestAutoMerge($input: DisablePullRequestAutoMergeInput!) {
+  disablePullRequestAutoMerge(input: $input) { pullRequest { id } }
+}
+
+mutation EnqueuePullRequest($input: EnqueuePullRequestInput!) {
+  enqueuePullRequest(input: $input) { mergeQueueEntry { id } }
+}
+
+mutation DequeuePullRequest($input: DequeuePullRequestInput!) {
+  dequeuePullRequest(input: $input) { mergeQueueEntry { id } }
+}
