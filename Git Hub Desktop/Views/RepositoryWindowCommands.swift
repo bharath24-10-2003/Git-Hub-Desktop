@@ -52,11 +52,15 @@ struct RepositoryWindowCommands: Commands {
 
             Divider()
 
-            ForEach(RepoSection.allCases.filter { $0.group == .git }) { section in sectionCommand(section) }
+            ForEach(RepoSection.allCases.filter { $0.group == .git }) { section in
+                sectionCommand(section, shortcut: pageShortcut(for: section))
+            }
 
             Divider()
 
-            ForEach(RepoSection.allCases.filter { $0.group == .github }) { section in sectionCommand(section) }
+            ForEach(RepoSection.allCases.filter { $0.group == .github }) { section in
+                sectionCommand(section, shortcut: pageShortcut(for: section))
+            }
 
             Divider()
 
@@ -135,9 +139,20 @@ struct RepositoryWindowCommands: Commands {
         }
     }
 
-    private func sectionCommand(_ section: RepoSection) -> some View {
+    private func sectionCommand(_ section: RepoSection, shortcut: KeyboardShortcut? = nil) -> some View {
         Button("Show \(section.title)") { coordinator?.showSection(section) }
+            .keyboardShortcut(shortcut)
             .disabled(!canUseWorkspace || (section.requiresLocalRepository && repository == nil))
+    }
+
+    private func pageShortcut(for section: RepoSection) -> KeyboardShortcut {
+        let key: KeyEquivalent = switch section {
+        case .changes, .pullRequests: "1"
+        case .history, .releases: "2"
+        case .branches, .repositories: "3"
+        case .stashes, .notifications: "4"
+        }
+        return KeyboardShortcut(key, modifiers: section.group == .git ? .command : [.command, .shift])
     }
 
     private var repositoriesMenu: some View {
@@ -156,6 +171,7 @@ struct RepositoryWindowCommands: Commands {
     @ViewBuilder
     private var branchCommands: some View {
         Button("New Branch…") { coordinator?.createBranchFromCurrent() }
+            .keyboardShortcut("d", modifiers: .command)
             .disabled(!canUseBranches)
         Button("Rename Current Branch…") { coordinator?.renameCurrentBranch() }
             .disabled(!canUseBranches)
