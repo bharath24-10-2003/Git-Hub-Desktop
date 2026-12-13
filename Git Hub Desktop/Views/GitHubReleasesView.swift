@@ -17,6 +17,7 @@ struct GitHubReleasesView: View {
     @State private var releaseToDelete: GitHubRelease?
 
     private let service = GitHubCLIService()
+    private var canReload: Bool { !isLoading && !isLoadingDetails && !showingCreateRelease && releaseToEdit == nil && releaseToDelete == nil }
 
     init(repo: Repo) {
         self.repo = repo
@@ -35,10 +36,8 @@ struct GitHubReleasesView: View {
                 ProminentBaseButton(title: "New Release", image: Image(.plus)) {
                     showingCreateRelease = true
                 }
-                BaseButton(title: "Refresh", image: Image(systemName: "arrow.clockwise")) {
-                    Task { await loadReleases() }
-                }
-                .disabled(isLoading)
+                BaseButton(title: "Refresh", image: Image(systemName: "arrow.clockwise"), action: reload)
+                    .disabled(!canReload)
             }
             .padding()
 
@@ -75,6 +74,7 @@ struct GitHubReleasesView: View {
                 }
             }
         }
+        .reloadCommand(enabled: canReload, action: reload)
         .task {
             await loadReleases()
         }
@@ -360,6 +360,15 @@ struct GitHubReleasesView: View {
 
     private func isLatest(_ release: GitHubRelease) -> Bool {
         release.isLatest ?? releases.first(where: { $0.tagName == release.tagName })?.isLatest ?? false
+    }
+
+    private func reload() {
+        guard canReload else { return }
+        Task {
+            let previous = selectedTag
+            await loadReleases()
+            if let previous, previous == selectedTag { await loadDetails(for: previous) }
+        }
     }
 
     private func loadReleases(selecting tagToSelect: String? = nil) async {

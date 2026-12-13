@@ -27,6 +27,7 @@ struct GitHubRepositoryIntegrationsView: View {
 
     private var repository: GitHubRepositorySummary { details.summary }
     private var allowsChanges: Bool { details.canEditGeneralSettings }
+    private var canReload: Bool { !isSaving && sheet == nil && deliveries == nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -63,6 +64,7 @@ struct GitHubRepositoryIntegrationsView: View {
         .padding(.horizontal, 24)
         .padding(.top, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .reloadCommand(enabled: canReload, action: reload)
         .onChange(of: section) { notice = nil }
         .sheet(item: $sheet) { action in
             GitHubRepositoryIntegrationEditor(action: action, repository: repository, service: service, isSaving: $isSaving) { message in
@@ -87,13 +89,11 @@ struct GitHubRepositoryIntegrationsView: View {
 
     private var actions: some View {
         HStack(spacing: 8) {
-            Button("Refresh Integrations", systemImage: "arrow.clockwise") {
-                notice = nil
-                refresh = UUID()
-            }
+            Button("Refresh Integrations", systemImage: "arrow.clockwise", action: reload)
             .labelStyle(.iconOnly)
             .buttonStyle(.bordered)
             .help("Refresh \(section.rawValue)")
+            .disabled(!canReload)
             Link(destination: repository.webURL.appending(path: section.settingsPath)) {
                 Label("Manage on GitHub", systemImage: "arrow.up.right")
             }
@@ -110,6 +110,11 @@ struct GitHubRepositoryIntegrationsView: View {
         }
         .controlSize(.regular)
         .disabled(isSaving)
+    }
+
+    private func reload() {
+        notice = nil
+        refresh = UUID()
     }
 
     private var webhooks: some View {

@@ -4,6 +4,7 @@ struct GitHubRepositoryCodeView: View {
     let branches: RepositoryBranchSelection
     let branch: GitHubRepositoryService.Branch
     let isActive: Bool
+    let reloadID: UUID
 
     private typealias Directory = GitHubRepositoryService.Directory
     private typealias Entry = Directory.Entry
@@ -66,6 +67,10 @@ struct GitHubRepositoryCodeView: View {
             directoryBrowser
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: reloadID) {
+            directoryAttempt = UUID()
+            previewAttempt = UUID()
+        }
         .task(id: directoryAttempt) { await loadDirectory() }
         .task(id: previewRequest) { [request = previewRequest] in
             guard let request, preview?.request != request else { return }

@@ -42,7 +42,10 @@ struct GitHubRepositoryActivityView: View {
             .id(refresh)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .reloadCommand(action: reload)
     }
+
+    private func reload() { refresh = UUID() }
 
     private var sectionPicker: some View {
         Picker("Repository Activity", selection: $section) {
@@ -61,7 +64,7 @@ struct GitHubRepositoryActivityView: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
             }
-            Button("Refresh", systemImage: "arrow.clockwise") { refresh = UUID() }
+            Button("Refresh", systemImage: "arrow.clockwise", action: reload)
                 .labelStyle(.iconOnly)
                 .buttonStyle(.bordered)
                 .help("Refresh \(section.rawValue)")

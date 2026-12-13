@@ -23,6 +23,7 @@ struct CommitDiffDetailView: View {
     @State private var isLoadingFiles = true
     @State private var fileLoadError: String?
     @State private var diffState = DiffState.pending
+    @State private var reloadID = UUID()
     @FocusState private var isListFocused: Bool
 
     private var selectedFile: ChangedFile? {
@@ -51,8 +52,9 @@ struct CommitDiffDetailView: View {
             outline.strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
                 .allowsHitTesting(false)
         }
-        .task { await loadFiles() }
-        .task(id: selectedFileID) { [file = selectedFile] in
+        .reloadCommand(enabled: !isLoadingFiles, action: reload)
+        .task(id: reloadID) { await loadFiles() }
+        .task(id: isLoadingFiles ? nil : selectedFileID) { [file = isLoadingFiles ? nil : selectedFile] in
             await loadDiff(for: file)
         }
         .onDisappear { removeLoadedPreview() }
@@ -147,6 +149,12 @@ struct CommitDiffDetailView: View {
         }
     }
 
+    private func reload() {
+        guard !isLoadingFiles else { return }
+        isLoadingFiles = true
+        reloadID = UUID()
+    }
+
     private func loadFiles() async {
         isLoadingFiles = true
         fileLoadError = nil
@@ -156,7 +164,7 @@ struct CommitDiffDetailView: View {
             let files = try await viewModel.getCommitFiles(hash: hash, at: repo)
             try Task.checkCancellation()
             changedFiles = files
-            selectedFileID = files.first?.id
+            if !files.contains(where: { $0.id == selectedFileID }) { selectedFileID = files.first?.id }
             isListFocused = !files.isEmpty
         } catch {
             guard !Task.isCancelled else { return }

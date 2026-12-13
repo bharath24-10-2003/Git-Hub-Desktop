@@ -82,6 +82,7 @@ struct StashesView: View {
                     NoStashView()
                 }
             }
+            .reloadCommand(enabled: coordinator.canReloadLocalRepository && selectedStash == nil, action: coordinator.reloadLocalRepository)
         } detail: { stash in
             CommitDiffDetailView(hash: stash.id, repo: repo, viewModel: viewModel)
         }

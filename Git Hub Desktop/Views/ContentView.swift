@@ -37,6 +37,7 @@ struct ContentView: View {
                 )
             }
         }
+        .focusedSceneValue(\.repositorySyncCoordinator, coordinator)
         .sheet(item: $coordinator.activeSheet) { sheet in
             switch sheet {
             case .clone(let initialURL):
@@ -71,6 +72,15 @@ struct ContentView: View {
             } else {
                 LoadingView(loadingMessage: coordinator.viewModel.loadingMessage, isLoading: coordinator.viewModel.isLoading)
             }
+        }
+        .alert("Push Failed", isPresented: Binding(
+            get: { coordinator.failedPush != nil && !coordinator.viewModel.isLoading },
+            set: { if !$0 { coordinator.clearFailedPush() } }
+        ), presenting: coordinator.failedPush) { failure in
+            Button("Force Push", role: .destructive) { coordinator.forcePush(failure) }
+            Button("Cancel", role: .cancel) { coordinator.syncError = failure.message }
+        } message: { failure in
+            Text("\(failure.message)\n\nWould you like to force push to overwrite the remote branch?")
         }
         .dialogIcon(Image(.branch))
         .onChange(of: coordinator.viewModel.selectedRepo) {
@@ -150,6 +160,13 @@ struct RepositoryDetailLayout<Content: View>: View {
             if viewModel.activeSection.requiresLocalRepository {
                 TopBar(repo: repo, viewModel: viewModel, coordinator: coordinator)
                 Divider().padding(.vertical)
+            }
+
+            if let message = coordinator.syncError {
+                ErrorBannerView(message: message, detailedError: viewModel.lastDetailedError) {
+                    coordinator.syncError = nil
+                }
+                .padding(.bottom, 8)
             }
 
             content

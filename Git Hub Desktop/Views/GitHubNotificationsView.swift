@@ -31,6 +31,7 @@ struct GitHubNotificationsView: View {
     private static let inboxURL = URL(string: "https://github.com/notifications")!
 
     private var request: Request { Request(scope: scope, repository: repository, revision: revision) }
+    private var canReload: Bool { !loading && updating == nil }
 
     private var visibleThreads: [GitHubNotification] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -84,6 +85,7 @@ struct GitHubNotificationsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(nsColor: .windowBackgroundColor))
         .buttonBorderShape(.capsule)
+        .reloadCommand(enabled: canReload, action: refresh)
         .task(id: request) { [request] in await load(request, page: 1, replacing: true) }
     }
 
@@ -137,8 +139,7 @@ struct GitHubNotificationsView: View {
                 .labelStyle(.iconOnly)
                 .buttonStyle(.bordered)
                 .help("Refresh Notifications")
-                .keyboardShortcut("r", modifiers: .command)
-                .disabled(loading || updating != nil)
+                .disabled(!canReload)
             Link(destination: Self.inboxURL) { Label("Open GitHub Inbox", systemImage: "arrow.up.right") }
                 .buttonStyle(.bordered)
         }

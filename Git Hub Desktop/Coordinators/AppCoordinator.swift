@@ -8,6 +8,10 @@
 import Foundation
 import SwiftUI
 
+enum RepositorySyncOperation {
+    case pull, push, fetch
+}
+
 enum AppSheet: Identifiable, Equatable {
     case clone(initialURL: String?)
     case addRepo
@@ -41,6 +45,16 @@ enum AppSheet: Identifiable, Equatable {
 @Observable
 final class AppCoordinator {
     var activeSheet: AppSheet? = nil
+    var syncError: String?
+    private(set) var failedPush: FailedPush?
+    private var syncing = false
+    private(set) var reloadingLocalRepository = false
+
+    struct FailedPush {
+        let repo: Repo
+        let branch: String
+        let message: String
+    }
     
     var viewModel: MainViewModel
     
@@ -94,5 +108,84 @@ final class AppCoordinator {
     
     func dismissSheet() {
         activeSheet = nil
+    }
+
+    func canSync(_ operation: RepositorySyncOperation) -> Bool {
+        guard canReloadLocalRepository else { return false }
+        switch operation {
+        case .pull: return !viewModel.currentBranch.isEmpty && viewModel.hasUpstream
+        case .push: return !viewModel.currentBranch.isEmpty
+        case .fetch: return !viewModel.isBackgroundFetching
+        }
+    }
+
+    var canReloadLocalRepository: Bool {
+        viewModel.selectedRepo != nil && activeSheet == nil && !syncing && !reloadingLocalRepository && !viewModel.isLoading
+    }
+
+    func reloadLocalRepository() {
+        guard canReloadLocalRepository, let repo = viewModel.selectedRepo else { return }
+        reloadingLocalRepository = true
+        Task {
+            defer { reloadingLocalRepository = false }
+            guard viewModel.selectedRepo?.id == repo.id else { return }
+            await viewModel.loadRepositoryData(for: repo)
+        }
+    }
+
+    func sync(_ operation: RepositorySyncOperation) {
+        guard canSync(operation), let repo = viewModel.selectedRepo else { return }
+        let branch = viewModel.currentBranch
+        syncing = true
+        syncError = nil
+
+        Task {
+            defer { syncing = false }
+            guard viewModel.selectedRepo?.id == repo.id else { return }
+            if operation != .fetch, !(await confirmBranch(branch, at: repo)) { return }
+            do {
+                switch operation {
+                case .pull: try await viewModel.pull(at: repo)
+                case .push: try await viewModel.push(at: repo)
+                case .fetch: try await viewModel.fetch(at: repo)
+                }
+            } catch {
+                if operation == .push, viewModel.selectedRepo?.id == repo.id {
+                    failedPush = FailedPush(repo: repo, branch: branch, message: error.localizedDescription)
+                } else {
+                    syncError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func clearFailedPush() { failedPush = nil }
+
+    func forcePush(_ failure: FailedPush) {
+        guard canSync(.push), viewModel.selectedRepo?.id == failure.repo.id, viewModel.currentBranch == failure.branch else {
+            syncError = failure.message
+            return
+        }
+        syncing = true
+        Task {
+            defer { syncing = false }
+            guard await confirmBranch(failure.branch, at: failure.repo) else { return }
+            do {
+                try await viewModel.forcePush(at: failure.repo)
+            } catch {
+                syncError = error.localizedDescription
+            }
+        }
+    }
+
+    private func confirmBranch(_ expectedBranch: String, at repo: Repo) async -> Bool {
+        let current = try? await viewModel.service.getCurrentBranch(at: repo.path)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard viewModel.selectedRepo?.id == repo.id else { return false }
+        guard current == expectedBranch, viewModel.currentBranch == expectedBranch else {
+            syncError = "The current branch couldn’t be confirmed. Reload the repository and try again."
+            return false
+        }
+        return true
     }
 }

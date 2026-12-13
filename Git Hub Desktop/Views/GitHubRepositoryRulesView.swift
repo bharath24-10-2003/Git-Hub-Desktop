@@ -33,6 +33,7 @@ struct GitHubRepositoryRulesView: View {
     }
 
     private var repository: GitHubRepositorySummary { details.summary }
+    private var canReload: Bool { !isSaving && editor == nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -77,6 +78,7 @@ struct GitHubRepositoryRulesView: View {
         .padding(.horizontal, 24)
         .padding(.top, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .reloadCommand(enabled: canReload, action: reload)
         .sheet(item: $editor) { selection in
             GitHubRulesetEditorView(details: details, service: service, isSaving: $isSaving, rulesetID: selection.rulesetID) { ruleset in
                 recentlySaved = ruleset
@@ -98,16 +100,11 @@ struct GitHubRepositoryRulesView: View {
 
     private var actions: some View {
         HStack(spacing: 8) {
-            Button("Refresh Rules", systemImage: "arrow.clockwise") {
-                if section == .rulesets {
-                    recentlySaved = nil
-                    saveMessage = nil
-                }
-                refreshID = UUID()
-            }
+            Button("Refresh Rules", systemImage: "arrow.clockwise", action: reload)
                 .labelStyle(.iconOnly)
                 .buttonStyle(.bordered)
                 .help("Refresh Rules")
+                .disabled(!canReload)
 
             let showsRulesets = section == .rulesets
             Link(destination: repository.webURL.appending(path: showsRulesets ? "settings/rules" : "settings/branches")) {
@@ -121,6 +118,14 @@ struct GitHubRepositoryRulesView: View {
             }
         }
         .controlSize(.large)
+    }
+
+    private func reload() {
+        if section == .rulesets {
+            recentlySaved = nil
+            saveMessage = nil
+        }
+        refreshID = UUID()
     }
 
     @ViewBuilder

@@ -36,6 +36,7 @@ struct HistoryView: View {
                 }
                 .padding(.bottom, 14)
             }
+            .reloadCommand(enabled: coordinator.canReloadLocalRepository && selectedCommit == nil, action: coordinator.reloadLocalRepository)
         } detail: { commit in
             VStack {
                 historyHeader(showsActions: false)
@@ -90,11 +91,8 @@ struct HistoryView: View {
                     BaseButton(title: "Cherry pick") {
                         coordinator.presentCherryPick(for: repo)
                     }
-                    BaseButton(title: "Refresh") {
-                        Task {
-                            await viewModel.loadRepositoryData(for: repo)
-                        }
-                    }
+                    BaseButton(title: "Refresh", action: coordinator.reloadLocalRepository)
+                        .disabled(!coordinator.canReloadLocalRepository)
                 }
                 .padding(.trailing, 24)
             }

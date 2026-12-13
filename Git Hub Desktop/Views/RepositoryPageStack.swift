@@ -25,7 +25,6 @@ struct RepositoryPageStack<Item, Root: View, Detail: View>: View {
                         if let onBack { onBack() } else { selection = nil }
                     }
                     .labelStyle(.iconOnly)
-                    .keyboardShortcut("[", modifiers: .command)
                     .disabled(!allowsBackNavigation)
                 }
             }

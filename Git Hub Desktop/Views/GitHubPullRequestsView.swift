@@ -36,7 +36,7 @@ struct GitHubPullRequestsView: View {
                             .frame(minWidth: 440, maxWidth: .infinity, maxHeight: .infinity)
                     }
                 } else if selection != nil {
-                    detailPane(compact: true, compactFiles: geometry.size.width < 720)
+                    detailPane(compact: true)
                 } else {
                     listPane
                 }
@@ -65,15 +65,14 @@ struct GitHubPullRequestsView: View {
         }
         .buttonBorderShape(.capsule)
         .focusedSceneValue(\.pullRequestActions, windowActions)
+        .reloadCommand(enabled: canReload, action: refreshCurrentView)
         .task(id: filter) { await load(reset: true) }
     }
 
     private var windowActions: PullRequestWindowActions {
         PullRequestWindowActions(
             canCreate: repository != nil && !showingCreation && !creatingPullRequest,
-            canRefresh: !loading && !showingCreation,
-            newPullRequest: { openCreation() },
-            refresh: { refreshCurrentView() }
+            newPullRequest: openCreation
         )
     }
 
@@ -208,12 +207,11 @@ struct GitHubPullRequestsView: View {
     }
 
     @ViewBuilder
-    private func detailPane(compact: Bool, compactFiles: Bool = false) -> some View {
+    private func detailPane(compact: Bool) -> some View {
         VStack(spacing: 0) {
             if compact {
                 HStack {
                     Button("Pull Requests", systemImage: "chevron.left") { selection = nil }
-                        .keyboardShortcut(fileHandlesBack(compactFiles) ? nil : KeyboardShortcut("[", modifiers: .command))
                     Spacer()
                     Button("Refresh Pull Request", systemImage: "arrow.clockwise", action: refreshCurrentView)
                         .labelStyle(.iconOnly)
@@ -249,12 +247,10 @@ struct GitHubPullRequestsView: View {
         }
     }
 
-    private func fileHandlesBack(_ compactFiles: Bool) -> Bool {
-        guard compactFiles, let selection, let active = navigation[selection] else { return false }
-        return active.section == .files && active.file != nil
-    }
+    private var canReload: Bool { !loading && !showingCreation && !creatingPullRequest }
 
     private func refreshCurrentView() {
+        guard canReload else { return }
         refreshID = UUID()
         Task { await load(reset: true, preservingSelection: true) }
     }
@@ -330,9 +326,7 @@ struct PullRequestNotice: View {
 
 struct PullRequestWindowActions {
     let canCreate: Bool
-    let canRefresh: Bool
     let newPullRequest: () -> Void
-    let refresh: () -> Void
 }
 
 extension FocusedValues {
@@ -346,9 +340,6 @@ struct PullRequestWindowCommands: Commands {
         CommandMenu("Pull Requests") {
             Button("New Pull Request…") { actions?.newPullRequest() }
                 .disabled(actions?.canCreate != true)
-            Button("Refresh Pull Requests") { actions?.refresh() }
-                .keyboardShortcut("r", modifiers: .command)
-                .disabled(actions?.canRefresh != true)
         }
     }
 }

@@ -26,6 +26,7 @@ struct GitHubRepositoryAccessView: View {
 
     private var repository: GitHubRepositorySummary { details.summary }
     private var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canReload: Bool { !isSaving && !showingInvitation && accessAction == nil && collaborators != nil && invitations != nil }
     private var managementAccount: String? { details.canEditGeneralSettings ? try? account?.get() : nil }
     private var managementError: Error? {
         guard details.canEditGeneralSettings else { return nil }
@@ -139,6 +140,7 @@ struct GitHubRepositoryAccessView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .buttonBorderShape(.capsule)
         .disabled(isSaving)
+        .reloadCommand(enabled: canReload, action: reload)
         .onChange(of: section) { query = "" }
         .task(id: refreshID) { await load($collaborators) { try await service.collaborators(for: repository) } }
         .task(id: refreshID) { await load($invitations) { try await service.pendingInvitations(for: repository) } }
@@ -199,11 +201,11 @@ struct GitHubRepositoryAccessView: View {
 
     private var accessActions: some View {
         HStack(spacing: 8) {
-            Button("Refresh Access", systemImage: "arrow.clockwise") { refreshID = UUID() }
+            Button("Refresh Access", systemImage: "arrow.clockwise", action: reload)
                 .labelStyle(.iconOnly)
                 .buttonStyle(.bordered)
                 .help("Refresh Access")
-                .disabled(collaborators == nil || invitations == nil)
+                .disabled(!canReload)
 
             if details.canEditGeneralSettings, details.ownerKind != nil {
                 Button("Invite Collaborator", systemImage: "person.badge.plus") {
@@ -263,6 +265,8 @@ struct GitHubRepositoryAccessView: View {
     private func matches(_ name: String, _ role: String?) -> Bool {
         search.isEmpty || name.localizedStandardContains(search) || role?.localizedStandardContains(search) == true
     }
+
+    private func reload() { refreshID = UUID() }
 
     private func load<Value>(_ state: Binding<Result<Value, Error>?>, fetch: () async throws -> Value) async {
         state.wrappedValue = nil

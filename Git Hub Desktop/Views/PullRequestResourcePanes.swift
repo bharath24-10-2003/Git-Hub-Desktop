@@ -442,7 +442,6 @@ private struct PullRequestFileBrowser: View {
                 if compact {
                     HStack {
                         Button("Changed Files", systemImage: "chevron.left") { selectedFile = nil }
-                            .keyboardShortcut("[", modifiers: .command)
                         Spacer()
                         Button("Previous File", systemImage: "chevron.up") { moveSelection(by: -1) }
                             .disabled(adjacentFile(by: -1) == nil)

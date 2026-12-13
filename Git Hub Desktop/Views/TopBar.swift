@@ -15,8 +15,6 @@ struct TopBar: View {
     let coordinator: AppCoordinator
     
     @State private var error: String?
-    @State private var showForcePushAlert = false
-    @State private var pushErrorMessage = ""
 
     var body: some View {
         if let repo = repo {
@@ -71,7 +69,7 @@ struct TopBar: View {
                     Spacer()
                     
                     HStack(spacing: 4) {
-                        if viewModel.isBackgroundFetching {
+                        if viewModel.isBackgroundFetching || coordinator.reloadingLocalRepository {
                             ProgressView()
                                 .controlSize(.small)
                         } else if viewModel.lastFetchError != nil {
@@ -84,39 +82,19 @@ struct TopBar: View {
                         }
                         
                         BaseButton(title: "Fetch", image: Image(systemName: "arrow.trianglehead.2.clockwise.rotate.90"),imageSize: CGSize(width: 19, height: 16)) {
-                            self.error = nil
-                            Task {
-                                do {
-                                    _ = try await viewModel.fetch(at: repo)
-                                } catch {
-                                    self.error = error.localizedDescription
-                                }
-                            }
+                            coordinator.sync(.fetch)
                         }
+                        .disabled(!coordinator.canSync(.fetch))
                     }
                     
                     BaseButton(title: "Pull" + (viewModel.behindCommits > 0 ? " ↓\(viewModel.behindCommits)" : ""), image: Image(.pull)) {
-                        self.error = nil
-                        Task {
-                            do {
-                                _ = try await viewModel.pull(at: repo)
-                            } catch {
-                                self.error = error.localizedDescription
-                            }
-                        }
+                        coordinator.sync(.pull)
                     }
-                    .disabled(!viewModel.hasUpstream)
+                    .disabled(!coordinator.canSync(.pull))
                     ProminentBaseButton(title: (!viewModel.hasUpstream ? "Publish branch" : "Push") + (viewModel.unPushedCommits != 0 ? " (\(viewModel.unPushedCommits))" : ""), image: Image(.push), keyboardShortcut: nil) {
-                        self.error = nil
-                        Task {
-                            do {
-                                _ = try await viewModel.push(at: repo)
-                            } catch {
-                                self.pushErrorMessage = error.localizedDescription
-                                self.showForcePushAlert = true
-                            }
-                        }
+                        coordinator.sync(.push)
                     }
+                    .disabled(!coordinator.canSync(.push))
                 }
                 
                 if let error {
@@ -124,26 +102,6 @@ struct TopBar: View {
                         self.error = nil
                     }
                 }
-            }
-            .alert(
-                "Push Failed",
-                isPresented: $showForcePushAlert
-            ) {
-                Button("Force Push", role: .destructive) {
-                    self.error = nil
-                    Task {
-                        do {
-                            _ = try await viewModel.forcePush(at: repo)
-                        } catch {
-                            self.error = error.localizedDescription
-                        }
-                    }
-                }
-                Button("Cancel", role: .cancel) {
-                    self.error = pushErrorMessage
-                }
-            } message: {
-                Text("\(pushErrorMessage)\n\nWould you like to force push to overwrite the remote branch?")
             }
         } else {
             HStack (alignment: .center){

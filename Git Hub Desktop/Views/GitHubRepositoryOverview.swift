@@ -14,6 +14,7 @@ struct GitHubRepositoryOverview: View {
     @State private var detailsAttempt = UUID()
     @State private var readmeAttempt = UUID()
     @State private var releaseAttempt = UUID()
+    @State private var reloadingOverview = false
     @State private var tab: Tab = .overview
     @State private var openedBranchTabs: Set<Tab> = []
 
@@ -51,6 +52,8 @@ struct GitHubRepositoryOverview: View {
             if case .loaded(let value) = self { return value }
             return nil
         }
+
+        var isLoading: Bool { if case .loading = self { true } else { false } }
     }
 
     private struct CheckoutLookup: Equatable {
@@ -60,6 +63,9 @@ struct GitHubRepositoryOverview: View {
 
     private var summary: GitHubRepositorySummary { details.value?.summary ?? repository }
     private var showsOverviewHeader: Bool { tab == .overview }
+    private var canReloadOverview: Bool {
+        tab == .overview && !reloadingOverview && !details.isLoading && !readme.isLoading && !release.isLoading
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -88,7 +94,10 @@ struct GitHubRepositoryOverview: View {
         .buttonBorderShape(.capsule)
         .onChange(of: tab) { if tab.usesBranches { openedBranchTabs.insert(tab) } }
         .task(id: detailsAttempt) {
-            if details.value == nil { await load($details) { try await service.details(for: repository) } }
+            if details.value == nil || reloadingOverview {
+                await load($details, showLoading: details.value == nil) { try await service.details(for: repository) }
+                if !Task.isCancelled { reloadingOverview = false }
+            }
         }
         .task(id: readmeAttempt) { await load($readme) { try await service.readme(for: repository) } }
         .task(id: releaseAttempt) { await load($release) { try await service.latestRelease(for: repository) } }
@@ -150,6 +159,15 @@ struct GitHubRepositoryOverview: View {
                 }
             }
         }
+        .reloadCommand(enabled: canReloadOverview, action: reloadOverview)
+    }
+
+    private func reloadOverview() {
+        guard canReloadOverview else { return }
+        reloadingOverview = true
+        detailsAttempt = UUID()
+        readmeAttempt = UUID()
+        releaseAttempt = UUID()
     }
 
     @ViewBuilder
@@ -162,6 +180,7 @@ struct GitHubRepositoryOverview: View {
         case .failed(let message):
             retryMessage(message) { detailsAttempt = UUID() }
                 .padding(20)
+                .reloadCommand(enabled: tab.usesBranches) { detailsAttempt = UUID() }
         }
     }
 
@@ -171,6 +190,11 @@ struct GitHubRepositoryOverview: View {
 
         @State private var branches: RepositoryBranchSelection
         @State private var branchAttempt = UUID()
+        @State private var reloadingBranch = false
+        @State private var reloadError: String?
+        @State private var reloadID = UUID()
+
+        private var canReload: Bool { tab.usesBranches && !reloadingBranch && (branches.selected != nil || branches.checkedDefaultBranch) }
 
         init(details: GitHubRepositoryService.Details, tab: Tab, opened: Set<Tab>) {
             self.tab = tab
@@ -179,18 +203,21 @@ struct GitHubRepositoryOverview: View {
         }
 
         var body: some View {
-            Group {
+            VStack(spacing: 0) {
+                if tab.usesBranches, let reloadError {
+                    ErrorBannerView(message: reloadError) { self.reloadError = nil }
+                }
                 if let branch = branches.selected {
                     ZStack(alignment: .topLeading) {
                         if opened.contains(.code) {
-                            GitHubRepositoryCodeView(branches: branches, branch: branch, isActive: tab == .code)
+                            GitHubRepositoryCodeView(branches: branches, branch: branch, isActive: tab == .code, reloadID: reloadID)
                                 .opacity(tab == .code ? 1 : 0)
                                 .allowsHitTesting(tab == .code)
                                 .accessibilityElement(children: .contain)
                                 .accessibilityHidden(tab != .code)
                         }
                         if opened.contains(.history) {
-                            GitHubRepositoryHistoryView(branches: branches, branch: branch, isActive: tab == .history)
+                            GitHubRepositoryHistoryView(branches: branches, branch: branch, isActive: tab == .history, reloadID: reloadID)
                                 .opacity(tab == .history ? 1 : 0)
                                 .allowsHitTesting(tab == .history)
                                 .accessibilityElement(children: .contain)
@@ -203,7 +230,35 @@ struct GitHubRepositoryOverview: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .reloadCommand(enabled: canReload, action: reloadBranch)
             .task(id: branchAttempt) { await branches.loadDefaultBranch() }
+        }
+
+        private func reloadBranch() {
+            guard canReload else { return }
+            reloadError = nil
+            branches.options = nil
+            guard let previous = branches.selected else {
+                branchAttempt = UUID()
+                return
+            }
+
+            reloadingBranch = true
+            Task {
+                defer { reloadingBranch = false }
+                do {
+                    let updated = try await GitHubRepositoryService().branch(named: previous.name, in: branches.repository)
+                    guard branches.selected == previous else { return }
+                    if let updated {
+                        branches.selected = updated
+                        reloadID = UUID()
+                    } else {
+                        reloadError = "GitHub couldn’t find \(previous.name). Choose another branch to continue."
+                    }
+                } catch {
+                    if branches.selected == previous { reloadError = error.localizedDescription }
+                }
+            }
         }
 
         private var branchStatus: some View {
@@ -429,8 +484,8 @@ struct GitHubRepositoryOverview: View {
         }
     }
 
-    private func load<Value>(_ resource: Binding<Resource<Value>>, fetch: () async throws -> Value) async {
-        resource.wrappedValue = .loading
+    private func load<Value>(_ resource: Binding<Resource<Value>>, showLoading: Bool = true, fetch: () async throws -> Value) async {
+        if showLoading { resource.wrappedValue = .loading }
         do {
             let result = try await fetch()
             if !Task.isCancelled { resource.wrappedValue = .loaded(result) }

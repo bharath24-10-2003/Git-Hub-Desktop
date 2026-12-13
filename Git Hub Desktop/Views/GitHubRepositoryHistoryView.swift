@@ -6,6 +6,7 @@ struct GitHubRepositoryHistoryView: View {
     let branches: RepositoryBranchSelection
     let branch: GitHubRepositoryService.Branch
     let isActive: Bool
+    let reloadID: UUID
 
     @State private var commits: [Commit] = []
     @State private var nextPage: Int? = 1
@@ -47,6 +48,11 @@ struct GitHubRepositoryHistoryView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onChange(of: reloadID) {
+            loadError = nil
+            request = PageRequest(page: 1)
+            detailRevision = UUID()
+        }
         .task(id: request) { [request] in
             if let request { await load(request) }
         }
@@ -231,6 +237,7 @@ struct GitHubRepositoryHistoryView: View {
         do {
             let page = try await service.commits(at: branch.commit.sha, in: repository, page: pageRequest.page)
             guard !Task.isCancelled, request == pageRequest else { return }
+            if pageRequest.page == 1 { commits = [] }
             var seen = Set(commits.map(\.sha))
             commits.append(contentsOf: page.commits.filter { seen.insert($0.sha).inserted })
             nextPage = page.nextPage

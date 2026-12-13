@@ -80,6 +80,7 @@ struct GitHubRepositoriesView: View {
 
     private var activeError: GitHubRepositoryError? { scope == .library ? libraryError : searchError }
     private var isLoading: Bool { scope == .library ? libraryLoading : searchLoading }
+    private var canReload: Bool { page == nil && !isLoading && (scope == .library || searchRequest != nil) }
 
     var body: some View {
         RepositoryPageStack(
@@ -234,6 +235,7 @@ struct GitHubRepositoriesView: View {
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(nsColor: .windowBackgroundColor))
         .buttonBorderShape(.capsule)
+        .reloadCommand(enabled: canReload, action: retry)
     }
 
     private func header(selected: GitHubRepositorySummary?) -> some View {
@@ -273,8 +275,7 @@ struct GitHubRepositoriesView: View {
             Button("Refresh Repositories", systemImage: "arrow.clockwise", action: retry)
                 .labelStyle(.iconOnly)
                 .help("Refresh Repositories")
-                .disabled(isLoading || (scope == .search && searchRequest == nil))
-                .keyboardShortcut("r", modifiers: .command)
+                .disabled(!canReload)
 
             Button("New Repository", systemImage: "plus") { page = .create }
                 .buttonStyle(.borderedProminent)
