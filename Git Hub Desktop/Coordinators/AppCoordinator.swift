@@ -76,9 +76,8 @@ final class AppCoordinator {
     private(set) var reloadingLocalRepository = false
 
     struct FailedPush {
-        let repo: Repo
-        let branch: String
-        let message: String
+        let repositoryID: Repo.ID
+        let failure: GitPushFailure
     }
     
     var viewModel: MainViewModel
@@ -136,7 +135,7 @@ final class AppCoordinator {
     }
 
     var canUseWindowCommands: Bool {
-        canInteractWithWorkspace && failedPush == nil && repositoryToRemove == nil
+        canInteractWithWorkspace && repositoryToRemove == nil
     }
 
     private var canInteractWithWorkspace: Bool {
@@ -284,11 +283,13 @@ final class AppCoordinator {
         await viewModel.loadRepositoryData(for: repo)
     }
 
-    func sync(_ operation: RepositorySyncOperation) {
+    func sync(_ operation: RepositorySyncOperation, remote: String? = nil) {
         guard canSync(operation), let repo = viewModel.selectedRepo else { return }
         let branch = viewModel.currentBranch
         syncing = true
         syncError = nil
+        failedPush = nil
+        viewModel.lastDetailedError = nil
 
         Task {
             defer { syncing = false }
@@ -297,13 +298,15 @@ final class AppCoordinator {
             do {
                 switch operation {
                 case .pull: try await viewModel.pull(at: repo)
-                case .push: try await viewModel.push(at: repo)
-                case .fetch: try await viewModel.fetch(at: repo)
+                case .push: try await viewModel.push(branch: branch, at: repo)
+                case .fetch: try await viewModel.fetch(at: repo, remote: remote)
+                }
+            } catch let failure as GitPushFailure {
+                if viewModel.selectedRepo?.id == repo.id {
+                    failedPush = FailedPush(repositoryID: repo.id, failure: failure)
                 }
             } catch {
-                if operation == .push, viewModel.selectedRepo?.id == repo.id {
-                    failedPush = FailedPush(repo: repo, branch: branch, message: error.localizedDescription)
-                } else {
+                if viewModel.selectedRepo?.id == repo.id {
                     syncError = error.localizedDescription
                 }
             }
@@ -312,21 +315,10 @@ final class AppCoordinator {
 
     func clearFailedPush() { failedPush = nil }
 
-    func forcePush(_ failure: FailedPush) {
-        guard canSync(.push), viewModel.selectedRepo?.id == failure.repo.id, viewModel.currentBranch == failure.branch else {
-            syncError = failure.message
-            return
-        }
-        syncing = true
-        Task {
-            defer { syncing = false }
-            guard await confirmBranch(failure.branch, at: failure.repo) else { return }
-            do {
-                try await viewModel.forcePush(at: failure.repo)
-            } catch {
-                syncError = error.localizedDescription
-            }
-        }
+    func fetchAfterFailedPush() {
+        guard let failedPush, viewModel.selectedRepo?.id == failedPush.repositoryID,
+              let remote = failedPush.failure.remoteToFetch else { return }
+        sync(.fetch, remote: remote)
     }
 
     private func confirmBranch(_ expectedBranch: String, at repo: Repo) async -> Bool {

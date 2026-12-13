@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 // MARK: - Result Model
@@ -58,7 +59,10 @@ nonisolated final class GitService {
             }
         }
 
-        print("GitService: Running '/usr/bin/git \(finalArgs.joined(separator: " "))' at path: '\(repoPath ?? "default")'")
+        let hideCredentials = ["push", "fetch", "ls-remote"].contains(args.first ?? "")
+        let command = "git " + finalArgs.joined(separator: " ")
+        let displayCommand = hideCredentials ? Self.redactingRemoteCredentials(in: command) : command
+        print("GitService: Running '\(displayCommand)' at path: '\(repoPath ?? "default")'")
         
         let process = Process()
         process.executableURL = URL(fileURLWithPath: gitPath)
@@ -133,7 +137,8 @@ nonisolated final class GitService {
             guard !chunk.isEmpty else { return }
             outputDataRef.append(chunk)
             if let onOutput = onOutput, let string = String(data: chunk, encoding: .utf8) {
-                Task { @MainActor in onOutput(string) }
+                let display = hideCredentials ? Self.redactingRemoteCredentials(in: string) : string
+                Task { @MainActor in onOutput(display) }
             }
         }
         
@@ -142,7 +147,8 @@ nonisolated final class GitService {
             guard !chunk.isEmpty else { return }
             errorDataRef.append(chunk)
             if let onError = onError, let string = String(data: chunk, encoding: .utf8) {
-                Task { @MainActor in onError(string) }
+                let display = hideCredentials ? Self.redactingRemoteCredentials(in: string) : string
+                Task { @MainActor in onError(display) }
             }
         }
         
@@ -174,14 +180,16 @@ nonisolated final class GitService {
         if let remainingOutput = try? outputPipe.fileHandleForReading.readToEnd(), !remainingOutput.isEmpty {
             outputDataRef.append(remainingOutput)
             if let onOutput = onOutput, let string = String(data: remainingOutput, encoding: .utf8) {
-                Task { @MainActor in onOutput(string) }
+                let display = hideCredentials ? Self.redactingRemoteCredentials(in: string) : string
+                Task { @MainActor in onOutput(display) }
             }
         }
         
         if let remainingError = try? errorPipe.fileHandleForReading.readToEnd(), !remainingError.isEmpty {
             errorDataRef.append(remainingError)
             if let onError = onError, let string = String(data: remainingError, encoding: .utf8) {
-                Task { @MainActor in onError(string) }
+                let display = hideCredentials ? Self.redactingRemoteCredentials(in: string) : string
+                Task { @MainActor in onError(display) }
             }
         }
         
@@ -193,10 +201,10 @@ nonisolated final class GitService {
         let error = String(data: finalErrorData, encoding: .utf8) ?? ""
         
         let result = GitResult(
-            command: "git " + finalArgs.joined(separator: " "),
+            command: displayCommand,
             repoPath: repoPath ?? "default",
-            output: output.trimmingCharacters(in: .newlines),
-            error: error.trimmingCharacters(in: .newlines),
+            output: (hideCredentials ? Self.redactingRemoteCredentials(in: output) : output).trimmingCharacters(in: .newlines),
+            error: (hideCredentials ? Self.redactingRemoteCredentials(in: error) : error).trimmingCharacters(in: .newlines),
             exitCode: process.terminationStatus
         )
         
@@ -206,6 +214,10 @@ nonisolated final class GitService {
         }
         
         return result
+    }
+
+    private static func redactingRemoteCredentials(in text: String) -> String {
+        text.replacingOccurrences(of: #"(https?://)[^\s/]+@"#, with: "$1[redacted]@", options: .regularExpression)
     }
 }
 
@@ -261,7 +273,8 @@ extension GitService {
     
     // Status
     func status(at repo: String) async throws -> [ChangedFile] {
-        let result = try await run(["status", "--porcelain"], at: repo)
+        let result = try await run(["status", "--porcelain", "-z", "--untracked-files=all"], at: repo)
+        guard result.isSuccess else { throw GitError.detailedError(result) }
         return parseStatus(result.output)
     }
     
@@ -284,21 +297,15 @@ extension GitService {
     
     // Push / Pull
     @discardableResult
-    func push(at repo: String, branch: String? = nil, setUpstream: Bool = false, onOutput: (@Sendable (String) -> Void)? = nil, onError: (@Sendable (String) -> Void)? = nil) async throws -> GitResult {
-        if let branch {
-            if setUpstream {
-                return try await run(["push", "-u", "origin", branch], at: repo, onOutput: onOutput, onError: onError)
-            } else {
-                return try await run(["push", "origin", branch], at: repo, onOutput: onOutput, onError: onError)
-            }
-        } else {
-            return try await run(["push"], at: repo, onOutput: onOutput, onError: onError)
-        }
-    }
-    
-    @discardableResult
-    func forcePush(at repo: String) async throws -> GitResult {
-        try await run(["push", "--force"], at: repo)
+    func push(at repo: String, branch: String, setUpstream: Bool = false, onOutput: (@Sendable (String) -> Void)? = nil, onError: (@Sendable (String) -> Void)? = nil) async throws -> GitResult {
+        let remote = "origin"
+        let ref = "refs/heads/\(branch)"
+        var args = ["push", "--porcelain"]
+        if setUpstream { args.append("--set-upstream") }
+        args += ["--", remote, "\(ref):\(ref)"]
+        let result = try await run(args, at: repo, onOutput: onOutput, onError: onError)
+        guard result.isSuccess else { throw GitPushFailure(result: result, remote: remote) }
+        return result
     }
     
     @discardableResult
@@ -521,8 +528,9 @@ extension GitService {
     }
     
     @discardableResult
-    func fetch(at repo:String, onOutput: (@Sendable (String) -> Void)? = nil, onError: (@Sendable (String) -> Void)? = nil) async throws -> GitResult {
-        try await run(["fetch"], at: repo, onOutput: onOutput, onError: onError)
+    func fetch(at repo: String, remote: String? = nil, onOutput: (@Sendable (String) -> Void)? = nil, onError: (@Sendable (String) -> Void)? = nil) async throws -> GitResult {
+        let args = remote.map { ["fetch", "--", $0] } ?? ["fetch"]
+        return try await run(args, at: repo, onOutput: onOutput, onError: onError)
     }
     @discardableResult
     func checkout(branch: String, trackRemote: Bool = false, at repo: String) async throws -> GitResult {
@@ -561,16 +569,41 @@ extension GitService {
     
     @discardableResult
     func renameBranch(oldName: String, newName: String, isRemote: Bool = false, at repo: String) async throws -> GitResult {
-        if isRemote {
-            let parts = oldName.split(separator: "/", maxSplits: 1)
-            guard parts.count == 2 else { throw GitError.executionFailed("Invalid remote branch name") }
-            let remote = String(parts[0])
-            let remoteBranch = String(parts[1])
-            _ = try await run(["push", remote, "\(oldName):refs/heads/\(newName)"], at: repo)
-            return try await run(["push", remote, "--delete", remoteBranch], at: repo)
-        } else {
-            return try await run(["branch", "-m", oldName, newName], at: repo)
+        guard isRemote else { return try await run(["branch", "-m", "--", oldName, newName], at: repo) }
+        let parts = oldName.split(separator: "/", maxSplits: 1)
+        guard parts.count == 2 else { throw GitError.executionFailed("Choose a remote branch to rename.") }
+        let remote = String(parts[0])
+        let oldRef = "refs/heads/\(parts[1])"
+        let newRef = "refs/heads/\(newName)"
+        let validation = try await run(["check-ref-format", newRef], at: repo)
+        guard validation.isSuccess, !newName.hasPrefix("-"), oldRef != newRef else {
+            throw GitError.executionFailed("Enter a different, valid branch name.")
         }
+
+        let destinations = try await run(["remote", "get-url", "--push", "--all", "--", remote], at: repo)
+        guard destinations.isSuccess else { return destinations }
+        let urls = destinations.output.split(separator: "\n")
+        guard urls.count == 1, let url = urls.first else {
+            throw GitError.executionFailed("This remote needs a single push destination to rename a branch safely.")
+        }
+        let tip = try await run(["rev-parse", "--verify", "--end-of-options", "refs/remotes/\(oldName)^{commit}"], at: repo)
+        guard tip.isSuccess else { throw GitError.executionFailed("Fetch from \(remote) and select the remote branch again.") }
+
+        let refs = try await run(["ls-remote", "--refs", "--", String(url), oldRef, newRef], at: repo)
+        guard refs.isSuccess else { return refs }
+        let advertised = refs.output.split(separator: "\n")
+        guard advertised.contains("\(tip.output)\t\(oldRef)"[...]) else {
+            throw GitError.executionFailed("The original branch moved or was removed on \(remote). Fetch and review it before renaming.")
+        }
+        guard !advertised.contains(where: { $0.hasSuffix("\t\(newRef)") }) else {
+            throw GitError.executionFailed("A branch named \(newName) already exists on \(remote). Choose a different name.")
+        }
+
+        return try await run([
+            "push", "--atomic", "--porcelain", "--no-follow-tags",
+            "--force-with-lease=\(oldRef):\(tip.output)", "--force-with-lease=\(newRef):",
+            "--", remote, "\(tip.output):\(newRef)", ":\(oldRef)"
+        ], at: repo)
     }
     
     func getCurrentBranch(at repo: String) async throws -> String {
@@ -765,17 +798,15 @@ extension GitService {
     
     private func parseStatus(_ output: String) -> [ChangedFile] {
         var files: [ChangedFile] = []
-        let lines = output.components(separatedBy: "\n")
-        for line in lines {
+        var records = output.split(separator: "\0").makeIterator()
+        while let line = records.next() {
             guard line.count >= 4 else { continue }
             
             let indexStatus = line[line.startIndex]
             let worktreeStatus = line[line.index(line.startIndex, offsetBy: 1)]
-            let filePath = String(line.suffix(from: line.index(line.startIndex, offsetBy: 3))).trimmingCharacters(in: .whitespacesAndNewlines)
-            
-            var cleanPath = filePath
-            if cleanPath.hasPrefix("\"") && cleanPath.hasSuffix("\"") {
-                cleanPath = String(cleanPath.dropFirst().dropLast())
+            let filePath = String(line.dropFirst(3))
+            if indexStatus == "R" || indexStatus == "C" || worktreeStatus == "R" || worktreeStatus == "C" {
+                _ = records.next()
             }
             
             var status = "Modified"
@@ -803,7 +834,7 @@ extension GitService {
                 status = "Modified"
             }
             
-            files.append(ChangedFile(path: cleanPath, status: status, isStaged: isStaged))
+            files.append(ChangedFile(path: filePath, status: status, isStaged: isStaged))
         }
         return files
     }
@@ -872,17 +903,44 @@ extension GitService {
     
     @discardableResult
     func discardChange(for file: ChangedFile, at repo: String) async throws -> GitResult {
+        if file.status == "Untracked" {
+            return try await discardUntrackedFile(file.path, at: repo)
+        }
         if file.isStaged {
             let unstageResult = try await restoreStaged(file: file.path, at: repo)
             guard unstageResult.isSuccess else { return unstageResult }
         }
-        if file.status == "Untracked" {
-            let fileURL = URL(fileURLWithPath: repo).appendingPathComponent(file.path)
-            try? FileManager.default.removeItem(at: fileURL)
-            return GitResult(command: "rm \(file.path)", repoPath: repo, output: "", error: "", exitCode: 0)
-        } else {
-            return try await run(["restore", file.path], at: repo)
+        return try await run(["restore", "--", ":(literal)\(file.path)"], at: repo)
+    }
+
+    private func discardUntrackedFile(_ path: String, at repo: String) async throws -> GitResult {
+        let components = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }), !path.contains("\0") else {
+            throw GitError.executionFailed("Select an individual untracked file to discard.")
         }
+
+        let status = try await run(["status", "--porcelain", "-z", "--untracked-files=all", "--", ":(literal)\(path)"], at: repo)
+        guard status.isSuccess else { return status }
+        guard parseStatus(status.output).contains(where: { $0.path == path && $0.status == "Untracked" }) else {
+            throw GitError.executionFailed("\(path) is no longer an untracked file. Review the updated changes before discarding again.")
+        }
+
+        let root = URL(fileURLWithPath: repo, isDirectory: true).resolvingSymlinksInPath()
+        let file = root.appendingPathComponent(path, isDirectory: false)
+        let parent = file.deletingLastPathComponent()
+        guard parent.resolvingSymlinksInPath().path == parent.path else {
+            throw GitError.executionFailed("The folder for \(path) changed. Review the updated changes before discarding again.")
+        }
+        // unlink removes a link itself and refuses to remove directories.
+        let errorCode = file.withUnsafeFileSystemRepresentation { filePath -> Int32 in
+            guard let filePath else { return EINVAL }
+            return unlink(filePath) == 0 ? 0 : errno
+        }
+        guard errorCode == 0 else {
+            let reason = NSError(domain: NSPOSIXErrorDomain, code: Int(errorCode)).localizedDescription
+            throw GitError.executionFailed("Couldn’t discard \(path). \(reason)")
+        }
+        return GitResult(command: "unlink \(path)", repoPath: repo, output: "", error: "", exitCode: 0)
     }
     
     // MARK: - Rebase Assistant helpers

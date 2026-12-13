@@ -76,15 +76,6 @@ struct ContentView: View {
                 LoadingView(loadingMessage: coordinator.viewModel.loadingMessage, isLoading: coordinator.viewModel.isLoading)
             }
         }
-        .alert("Push Failed", isPresented: Binding(
-            get: { coordinator.failedPush != nil && !coordinator.viewModel.isLoading },
-            set: { if !$0 { coordinator.clearFailedPush() } }
-        ), presenting: coordinator.failedPush) { failure in
-            Button("Force Push", role: .destructive) { coordinator.forcePush(failure) }
-            Button("Cancel", role: .cancel) { coordinator.syncError = failure.message }
-        } message: { failure in
-            Text("\(failure.message)\n\nWould you like to force push to overwrite the remote branch?")
-        }
         .confirmationDialog(
             "Remove Repository from App?",
             isPresented: Binding(
@@ -101,6 +92,7 @@ struct ContentView: View {
         }
         .dialogIcon(Image(.branch))
         .onChange(of: coordinator.viewModel.selectedRepo) {
+            coordinator.clearFailedPush()
             coordinator.viewModel.historyBranch = nil
             coordinator.viewModel.activeSection = .changes
             coordinator.discardStaleCreationRequest()
@@ -157,7 +149,7 @@ struct ContentView: View {
             }
         }
         .onReceive(backgroundFetchTimer) { _ in
-            if scenePhase == .active {
+            if scenePhase == .active, coordinator.canSync(.fetch) {
                 if let repo = coordinator.viewModel.selectedRepo {
                     Task {
                         _ = await coordinator.viewModel.backgroundFetch(at: repo)
@@ -181,7 +173,19 @@ struct RepositoryDetailLayout<Content: View>: View {
                 Divider().padding(.vertical)
             }
 
-            if let message = coordinator.syncError {
+            if let failedPush = coordinator.failedPush, failedPush.repositoryID == repo?.id {
+                let failure = failedPush.failure
+                ErrorBannerView(
+                    message: failure.localizedDescription,
+                    detailedError: failure.result,
+                    recovery: failure.remoteToFetch.map { _ in
+                        ("Fetch Remote", coordinator.canSync(.fetch), coordinator.fetchAfterFailedPush)
+                    }
+                ) {
+                    coordinator.clearFailedPush()
+                }
+                .padding(.bottom, 8)
+            } else if let message = coordinator.syncError {
                 ErrorBannerView(message: message, detailedError: viewModel.lastDetailedError) {
                     coordinator.syncError = nil
                 }

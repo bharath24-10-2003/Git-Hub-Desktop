@@ -48,6 +48,12 @@ struct ChangesView: View {
             }
             
             if viewModel.changedFiles.isEmpty {
+                if !viewModel.isCherryPicking, let error {
+                    ErrorBannerView(message: error, detailedError: viewModel.lastDetailedError) {
+                        self.error = nil
+                    }
+                    .padding(.horizontal)
+                }
                 NoChangesView(viewModel: viewModel, repo: repo)
             } else {
                 VStack {
@@ -617,6 +623,7 @@ struct ChangedFileRowView: View {
                 }
                 
                 SmallButton(title: "Discard", tint: .red) {
+                    self.error = nil
                     Task {
                         do {
                             _ = try await viewModel.discardChange(for: file, at: repo)

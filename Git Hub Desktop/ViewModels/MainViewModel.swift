@@ -436,12 +436,19 @@ class MainViewModel {
     func discardChange(for file: ChangedFile, at repo: Repo) async throws -> GitResult {
         self.loadingMessage = "Discarding change..."
         self.isLoading = true
+        self.lastDetailedError = nil
         defer { self.isLoading = false }
-        let result = try await service.discardChange(for: file, at: repo.path)
+        let result: GitResult
+        do {
+            result = try await service.discardChange(for: file, at: repo.path)
+        } catch {
+            await loadRepositoryData(for: repo)
+            throw error
+        }
+        await loadRepositoryData(for: repo)
         if !result.isSuccess {
             throw GitError.executionFailed(extractErrorMessage(from: result))
         }
-        await loadRepositoryData(for: repo)
         return result
     }
     
@@ -485,7 +492,7 @@ class MainViewModel {
     }
     
     @discardableResult
-    func fetch(at repo: Repo) async throws -> GitResult {
+    func fetch(at repo: Repo, remote: String? = nil) async throws -> GitResult {
         self.loadingMessage = "Fetching updates..."
         self.commandLogViewModel.start(title: "Fetch")
         self.useRichLog = false
@@ -494,7 +501,7 @@ class MainViewModel {
             self.isLoading = false
             self.commandLogViewModel.finish()
         }
-        let result = try await service.fetch(at: repo.path, onOutput: progressHandler, onError: progressHandler)
+        let result = try await service.fetch(at: repo.path, remote: remote, onOutput: progressHandler, onError: progressHandler)
         if !result.isSuccess {
             throw GitError.executionFailed(extractErrorMessage(from: result))
         }
@@ -607,58 +614,21 @@ class MainViewModel {
     }
     
     @discardableResult
-    func push(at repo: Repo) async throws -> GitResult {
+    func push(branch: String, at repo: Repo) async throws -> GitResult {
         self.loadingMessage = "Pushing commits..."
         self.commandLogViewModel.start(title: "Pushing commits...")
         self.useRichLog = true
         self.isLoading = true
-        
-        do {
-            let result: GitResult
-            if !currentBranch.isEmpty {
-                result = try await service.push(at: repo.path, branch: currentBranch, setUpstream: !hasUpstream, onOutput: progressHandler, onError: progressHandler)
-            } else {
-                result = try await service.push(at: repo.path, onOutput: progressHandler, onError: progressHandler)
-            }
-            if !result.isSuccess {
-                throw GitError.executionFailed(extractErrorMessage(from: result))
-            }
-            await loadRepositoryData(for: repo)
+        defer {
             self.commandLogViewModel.finish()
             self.isLoading = false
             self.useRichLog = false
-            return result
-        } catch {
-            self.commandLogViewModel.finish()
-            self.commandLogViewModel.hasFailed = true
-            throw error
         }
+        let result = try await service.push(at: repo.path, branch: branch, setUpstream: !hasUpstream, onOutput: progressHandler, onError: progressHandler)
+        await loadRepositoryData(for: repo)
+        return result
     }
-    
-    @discardableResult
-    func forcePush(at repo: Repo) async throws -> GitResult {
-        self.loadingMessage = "Force pushing commits..."
-        self.commandLogViewModel.start(title: "Force Push")
-        self.useRichLog = true
-        self.isLoading = true
-        
-        do {
-            let result = try await service.forcePush(at: repo.path)
-            if !result.isSuccess {
-                throw GitError.executionFailed(extractErrorMessage(from: result))
-            }
-            await loadRepositoryData(for: repo)
-            self.commandLogViewModel.finish()
-            self.isLoading = false
-            self.useRichLog = false
-            return result
-        } catch {
-            self.commandLogViewModel.finish()
-            self.commandLogViewModel.hasFailed = true
-            throw error
-        }
-    }
-    
+
     @discardableResult
     func checkout(branch: String, at repo: Repo) async throws -> GitResult {
         self.loadingMessage = "Checking out branch..."
@@ -839,12 +809,23 @@ class MainViewModel {
     
     @discardableResult
     func renameBranch(oldName: String, newName: String, isRemote: Bool = false, at repo: Repo) async throws -> GitResult {
+        self.lastDetailedError = nil
         let result = try await service.renameBranch(oldName: oldName, newName: newName, isRemote: isRemote, at: repo.path)
-            if !result.isSuccess {
-            throw GitError.executionFailed(extractErrorMessage(from: result))
+        if !result.isSuccess {
+            let details = extractErrorMessage(from: result)
+            if isRemote {
+                if result.error.localizedCaseInsensitiveContains("does not support --atomic push") {
+                    throw GitError.executionFailed("This remote does not support updating both branches together. Rename the branch on the remote host.")
+                }
+                if result.output.localizedCaseInsensitiveContains("(stale info)") {
+                    throw GitError.executionFailed("A branch changed on the remote during the rename. Fetch and review the remote branches before trying again.")
+                }
+                throw GitError.executionFailed("Remote branch rename failed. Review Git’s output before retrying.")
+            }
+            throw GitError.executionFailed(details)
         }
-            await loadRepositoryData(for: repo)
-            return result
+        await loadRepositoryData(for: repo)
+        return result
     }
     
     // MARK: - Helper Methods

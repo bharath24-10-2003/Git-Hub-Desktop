@@ -344,6 +344,7 @@ struct ErrorBannerView: View {
     
     let message: String
     var detailedError: GitResult? = nil
+    var recovery: (title: String, enabled: Bool, perform: () -> Void)? = nil
     var onDismiss: (() -> Void)? = nil
     
     @State private var showDetails = false
@@ -359,6 +360,13 @@ struct ErrorBannerView: View {
                 .lineLimit(3)
                 .multilineTextAlignment(.leading)
             Spacer()
+            if detailedError != nil {
+                Button("Details") { showDetails = true }
+            }
+            if let recovery {
+                Button(recovery.title, action: recovery.perform)
+                    .disabled(!recovery.enabled)
+            }
             if let onDismiss {
                 Button {
                     onDismiss()
@@ -452,7 +460,7 @@ struct ErrorDetailSheet: View {
             Text("Output / Error")
                 .appFont(.headline)
             ScrollView {
-                Text(result.error.isEmpty ? result.output : result.error)
+                Text([result.output, result.error].filter { !$0.isEmpty }.joined(separator: "\n\n"))
                     .appFont(.body, design: .monospaced)
                     .padding()
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -672,6 +680,7 @@ struct RenameBranchModal: View {
     
     @State private var newBranchName: String = ""
     @State private var error: String?
+    @State private var isRenaming = false
     
     var body: some View {
         let oldName = viewModel.selectedBranchForAction ?? ""
@@ -682,13 +691,14 @@ struct RenameBranchModal: View {
             )
             
             if let error {
-                ErrorBannerView(message: error) {
+                ErrorBannerView(message: error, detailedError: viewModel.lastDetailedError) {
                     self.error = nil
                 }
             }
             
             TextField("New branch name", text: $newBranchName)
                 .textFieldStyle(RoundedBorderTextFieldStyle())
+                .disabled(isRenaming)
                 .padding(.top, 5)
             
             HStack {
@@ -697,26 +707,34 @@ struct RenameBranchModal: View {
                 BaseButton(title: "Cancel", keyboardShortcut: .cancelAction) {
                     coordinator.dismissSheet()
                 }
+                .disabled(isRenaming)
                 
                 ProminentBaseButton(title: "Rename", textTint: .white) {
-                    guard !newBranchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                    let name = newBranchName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !isRenaming, !name.isEmpty else { return }
+                    isRenaming = true
                     self.error = nil
                     Task {
+                        defer { isRenaming = false }
                         do {
-                            _ = try await viewModel.renameBranch(oldName: oldName, newName: newBranchName, isRemote: viewModel.isRemoteBranchAction, at: repo)
+                            _ = try await viewModel.renameBranch(oldName: oldName, newName: name, isRemote: viewModel.isRemoteBranchAction, at: repo)
                             coordinator.dismissSheet()
                         } catch {
                             self.error = error.localizedDescription
                         }
                     }
                 }
+                .disabled(isRenaming || newBranchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(.top, 10)
         }
         .frame(width: 500)
         .padding()
+        .interactiveDismissDisabled(isRenaming)
         .onAppear {
-            newBranchName = oldName
+            newBranchName = viewModel.isRemoteBranchAction
+                ? String(oldName.split(separator: "/", maxSplits: 1).last ?? "")
+                : oldName
         }
         .onDisappear {
             viewModel.selectedBranchForAction = nil
