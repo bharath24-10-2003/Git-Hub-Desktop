@@ -12,15 +12,15 @@ struct ContentView: View {
 
     @Bindable var coordinator: AppCoordinator
     @Environment(\.scenePhase) private var scenePhase
+    @State private var columnVisibility = NavigationSplitViewVisibility.automatic
     let backgroundFetchTimer = Timer.publish(every: 300, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             Sidebar(
-                selectedRepo: $coordinator.viewModel.selectedRepo,
-                selectedSection: $coordinator.viewModel.activeSection,
+                selectedRepo: coordinator.viewModel.selectedRepo,
+                selectedSection: coordinator.viewModel.activeSection,
                 repos: coordinator.viewModel.store.repos,
-                viewModel: coordinator.viewModel,
                 coordinator: coordinator
             )
         } detail: {
@@ -37,7 +37,10 @@ struct ContentView: View {
                 )
             }
         }
-        .focusedSceneValue(\.repositorySyncCoordinator, coordinator)
+        .focusedSceneValue(\.workspaceCoordinator, coordinator)
+        .focusedSceneValue(\.workspaceSidebar, SidebarMenuAction(isVisible: columnVisibility != .detailOnly) {
+            columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+        })
         .sheet(item: $coordinator.activeSheet) { sheet in
             switch sheet {
             case .clone(let initialURL):
@@ -82,10 +85,25 @@ struct ContentView: View {
         } message: { failure in
             Text("\(failure.message)\n\nWould you like to force push to overwrite the remote branch?")
         }
+        .confirmationDialog(
+            "Remove Repository from App?",
+            isPresented: Binding(
+                get: { coordinator.repositoryToRemove != nil },
+                set: { if !$0 { coordinator.repositoryToRemove = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: coordinator.repositoryToRemove
+        ) { repo in
+            Button("Remove from App", role: .destructive) { coordinator.viewModel.removeRepository(repo) }
+            Button("Cancel", role: .cancel) {}
+        } message: { repo in
+            Text("Remove \(repo.name) from your local repository list?")
+        }
         .dialogIcon(Image(.branch))
         .onChange(of: coordinator.viewModel.selectedRepo) {
             coordinator.viewModel.historyBranch = nil
             coordinator.viewModel.activeSection = .changes
+            coordinator.discardStaleCreationRequest()
             if let repo = coordinator.viewModel.selectedRepo {
                 Task {
                     await coordinator.viewModel.loadRepositoryData(for: repo)
@@ -97,6 +115,7 @@ struct ContentView: View {
                 }
             }
         }
+        .onChange(of: coordinator.viewModel.activeSection) { coordinator.discardStaleCreationRequest() }
         .onReceive(NotificationCenter.default.publisher(
               for: NSApplication.didBecomeActiveNotification
           )) { _ in

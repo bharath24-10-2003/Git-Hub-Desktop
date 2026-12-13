@@ -9,12 +9,11 @@ import SwiftUI
 
 struct Sidebar: View {
     
-    @Binding var selectedRepo: Repo?
-    @Binding var selectedSection: RepoSection
+    let selectedRepo: Repo?
+    let selectedSection: RepoSection
     @Environment(\.openSettings) private var openSettings
     
     let repos: [Repo]
-    let viewModel: MainViewModel
     let coordinator: AppCoordinator
     
     var body: some View {
@@ -32,8 +31,7 @@ struct Sidebar: View {
                         ForEach(repos) { repo in
                             
                             Button {
-                                selectedRepo = repo
-                                if !selectedSection.requiresLocalRepository { selectedSection = .changes }
+                                coordinator.selectRepository(repo)
                             } label: {
                                 
                                 HStack {
@@ -54,7 +52,7 @@ struct Sidebar: View {
                             .buttonStyle(.plain)
                             .contextMenu {
                                 Button {
-                                    NSWorkspace.shared.open(URL(fileURLWithPath: repo.path))
+                                    coordinator.showInFinder(repo)
                                 } label: {
                                     Label("Show in Finder", systemImage: "finder")
                                 }
@@ -62,9 +60,9 @@ struct Sidebar: View {
                                 Divider()
                                 
                                 Button(role: .destructive) {
-                                    viewModel.removeRepository(repo)
+                                    coordinator.confirmRepositoryRemoval(repo)
                                 } label: {
-                                    Label("Remove Repository", systemImage: "trash")
+                                    Label("Remove from App…", systemImage: "minus.circle")
                                 }
                             }
                         }
@@ -126,15 +124,7 @@ struct Sidebar: View {
                 VStack(spacing: 4) {
                     ForEach(RepoSection.allCases.filter { $0.group == group }) { section in
                         Button {
-                            selectedSection = section
-                            if section == .history {
-                                viewModel.historyBranch = nil
-                            }
-                            if group == .git, let repo = viewModel.selectedRepo {
-                                Task {
-                                    await viewModel.loadRepositoryData(for: repo)
-                                }
-                            }
+                            coordinator.showSection(section)
                         } label: {
                             HStack {
                                 if section == .pullRequests {
@@ -187,10 +177,9 @@ struct Sidebar: View {
 #Preview {
     let vm = MainViewModel()
     return Sidebar(
-        selectedRepo: .constant(nil),
-        selectedSection: .constant(.changes),
+        selectedRepo: nil,
+        selectedSection: .changes,
         repos: vm.store.repos,
-        viewModel: vm,
         coordinator: AppCoordinator(viewModel: vm)
     )
     .frame(height: 600)

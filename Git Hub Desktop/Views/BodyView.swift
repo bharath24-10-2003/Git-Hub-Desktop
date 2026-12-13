@@ -32,12 +32,14 @@ struct BodyView: View {
             case (.stashes, let repo?):
                 StashesView(repo: repo, viewModel: viewModel, coordinator: coordinator)
             case (.releases, let repo?):
-                GitHubReleasesView(repo: repo)
+                GitHubReleasesView(repo: repo, coordinator: coordinator)
+                    .id(repo.id)
             case (.pullRequests, let repo?):
                 GitHubPullRequestsView(
                     repo: repo,
-                    currentBranch: viewModel.currentBranch,
-                    remoteBranches: viewModel.remoteBranches
+                    currentBranch: viewModel.loadedRepositoryID == repo.id ? viewModel.currentBranch : repo.currentBranch,
+                    remoteBranches: viewModel.loadedRepositoryID == repo.id ? viewModel.remoteBranches : [],
+                    coordinator: coordinator
                 )
                 .id(repo.path)
             case (_, nil):

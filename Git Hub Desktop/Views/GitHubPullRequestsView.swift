@@ -4,6 +4,7 @@ struct GitHubPullRequestsView: View {
     let repo: Repo
     let currentBranch: String
     let remoteBranches: [String]
+    let coordinator: AppCoordinator
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -64,16 +65,21 @@ struct GitHubPullRequestsView: View {
             }
         }
         .buttonBorderShape(.capsule)
-        .focusedSceneValue(\.pullRequestActions, windowActions)
+        .blocksWorkspaceCommands(showingCreation || creatingPullRequest)
         .reloadCommand(enabled: canReload, action: refreshCurrentView)
+        .onChange(of: coordinator.creationRequest, initial: true) { openRequestedCreation() }
         .task(id: filter) { await load(reset: true) }
     }
 
-    private var windowActions: PullRequestWindowActions {
-        PullRequestWindowActions(
-            canCreate: repository != nil && !showingCreation && !creatingPullRequest,
-            newPullRequest: openCreation
-        )
+    private func openRequestedCreation() {
+        let request = WorkspaceCreationRequest.pullRequest(repo.id)
+        guard coordinator.creationRequest == request else { return }
+        if repository != nil {
+            coordinator.clearCreationRequest(request)
+            openCreation()
+        } else if !loading {
+            Task { await load(reset: true, preservingSelection: true) }
+        }
     }
 
     private func openCreation() {
@@ -275,7 +281,12 @@ struct GitHubPullRequestsView: View {
             selection = newlyCreated
         }
         defer {
-            if id == requestID { loading = false }
+            if id == requestID {
+                loading = false
+                if !Task.isCancelled, repository == nil, error != nil {
+                    coordinator.clearCreationRequest(.pullRequest(repo.id))
+                }
+            }
         }
 
         do {
@@ -286,6 +297,7 @@ struct GitHubPullRequestsView: View {
                 let remote = try await GitHubCLIService().pullRequestRepository(in: repo.path)
                 guard id == requestID, !Task.isCancelled, activeFilter == filter else { return }
                 repository = remote
+                openRequestedCreation()
                 target = GitHubPullRequestService(repository: remote, path: repo.path)
             }
             let page = try await target.list(filter: activeFilter, after: previousCursor)
@@ -326,25 +338,5 @@ struct PullRequestNotice: View {
             .foregroundStyle(.primary)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-struct PullRequestWindowActions {
-    let canCreate: Bool
-    let newPullRequest: () -> Void
-}
-
-extension FocusedValues {
-    @Entry var pullRequestActions: PullRequestWindowActions?
-}
-
-struct PullRequestWindowCommands: Commands {
-    @FocusedValue(\.pullRequestActions) private var actions
-
-    var body: some Commands {
-        CommandMenu("Pull Requests") {
-            Button("New Pull Request…") { actions?.newPullRequest() }
-                .disabled(actions?.canCreate != true)
-        }
     }
 }

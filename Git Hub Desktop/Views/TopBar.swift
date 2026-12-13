@@ -28,15 +28,7 @@ struct TopBar: View {
                     Menu {
                         ForEach(viewModel.recentLocalBranches, id: \.self) { branch in
                             Button {
-                                Task {
-                                    do {
-                                        if try await viewModel.requestBranchSwitch(branch: branch, at: repo) {
-                                            coordinator.presentBranchSwitch(branch: branch, for: repo)
-                                        }
-                                    } catch {
-                                        self.error = error.localizedDescription
-                                    }
-                                }
+                                coordinator.switchLocalBranch(to: branch)
                             } label: {
                                 HStack {
                                     Text(branch)
@@ -54,12 +46,9 @@ struct TopBar: View {
                                 .appFont(.subheadline)
                         }
                     }
+                    .disabled(!coordinator.canUseBranchCommands)
                     Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(
-                            viewModel.currentBranch.isEmpty ? repo.currentBranch : viewModel.currentBranch,
-                            forType: .string
-                        )
+                        coordinator.copyBranchName(for: repo)
                     } label: {
                         Image(systemName: "doc.on.doc")
                     }

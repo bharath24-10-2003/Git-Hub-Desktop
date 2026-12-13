@@ -20,10 +20,12 @@ class MainViewModel {
     
     // MARK: - Reactive Repository States
     private var lastLoadedRepoId: UUID? = nil
+    private(set) var loadedRepositoryID: Repo.ID?
     
     var selectedRepo: Repo? = nil {
         didSet {
             if oldValue?.id != selectedRepo?.id {
+                loadedRepositoryID = nil
                 changesDiffTask?.cancel()
             }
             if let repo = selectedRepo {
@@ -97,6 +99,7 @@ class MainViewModel {
         
         do {
             await loadCoreData(for: repo)
+            guard selectedRepo == nil || selectedRepo?.id == repo.id else { return }
             
             switch activeSection {
             case .changes:
@@ -161,6 +164,8 @@ class MainViewModel {
             let unpushedCount = await service.getUnpushedCommits(branch: detectedCurrentBranch, at: path).count
             let hasUpstream = await service.hasUpstream(branch: detectedCurrentBranch, at: path)
             let behindCount = await service.getBehindCommits(branch: detectedCurrentBranch, at: path)
+
+            guard selectedRepo == nil || selectedRepo?.id == repo.id else { return }
             
             self.localBranches = cleanLocal
             self.recentLocalBranches = rawRecentLocalBranches.map {
@@ -176,7 +181,10 @@ class MainViewModel {
             self.unPushedCommits = unpushedCount
             self.hasUpstream = hasUpstream
             self.behindCommits = behindCount
+            loadedRepositoryID = repo.id
         } catch {
+            guard selectedRepo == nil || selectedRepo?.id == repo.id else { return }
+            loadedRepositoryID = nil
             self.errorMessage = error.localizedDescription
             print("Failed to load repo core data:", error)
         }

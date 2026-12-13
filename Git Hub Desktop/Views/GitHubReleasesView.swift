@@ -4,6 +4,7 @@ import MarkdownUI
 
 struct GitHubReleasesView: View {
     let repo: Repo
+    let coordinator: AppCoordinator
 
     @State private var releases: [GitHubRelease] = []
     @State private var selectedTag: String?
@@ -18,10 +19,6 @@ struct GitHubReleasesView: View {
 
     private let service = GitHubCLIService()
     private var canReload: Bool { !isLoading && !isLoadingDetails && !showingCreateRelease && releaseToEdit == nil && releaseToDelete == nil }
-
-    init(repo: Repo) {
-        self.repo = repo
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -75,6 +72,13 @@ struct GitHubReleasesView: View {
             }
         }
         .reloadCommand(enabled: canReload, action: reload)
+        .blocksWorkspaceCommands(showingCreateRelease || releaseToEdit != nil || releaseToDelete != nil)
+        .onChange(of: coordinator.creationRequest, initial: true) {
+            let request = WorkspaceCreationRequest.release(repo.id)
+            guard coordinator.creationRequest == request else { return }
+            coordinator.clearCreationRequest(request)
+            if releaseToEdit == nil && releaseToDelete == nil { showingCreateRelease = true }
+        }
         .task {
             await loadReleases()
         }

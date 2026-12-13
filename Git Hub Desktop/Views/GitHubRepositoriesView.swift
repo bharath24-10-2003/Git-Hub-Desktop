@@ -82,6 +82,7 @@ struct GitHubRepositoriesView: View {
     private var activeError: GitHubRepositoryError? { scope == .library ? libraryError : searchError }
     private var isLoading: Bool { scope == .library ? libraryLoading : searchLoading }
     private var canReload: Bool { page == nil && !isLoading && (scope == .library || searchRequest != nil) }
+    private var hasCreationPage: Bool { if case .create = page { true } else { false } }
 
     var body: some View {
         RepositoryPageStack(
@@ -108,6 +109,12 @@ struct GitHubRepositoriesView: View {
                 )
                 .id(details.summary.id)
             }
+        }
+        .blocksWorkspaceCommands(hasCreationPage || savingSettings)
+        .onChange(of: coordinator.creationRequest, initial: true) {
+            guard coordinator.creationRequest == .repository else { return }
+            coordinator.clearCreationRequest(.repository)
+            if !savingSettings { page = .create }
         }
         .onChange(of: githubQuery) {
             guard githubQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }

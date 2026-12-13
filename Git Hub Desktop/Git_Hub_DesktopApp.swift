@@ -19,7 +19,6 @@ struct Git_Hub_DesktopApp: App {
         }
         .commands {
             RepositoryWindowCommands()
-            PullRequestWindowCommands()
         }
         
 #if os(macOS)

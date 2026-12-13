@@ -136,6 +136,7 @@ struct PullRequestDetailView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .blocksWorkspaceCommands(sending || sheet != nil || confirmation != nil)
         .task(id: refreshID) { await refresh() }
     }
 
