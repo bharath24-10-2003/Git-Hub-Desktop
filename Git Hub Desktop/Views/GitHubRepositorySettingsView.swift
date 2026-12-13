@@ -7,6 +7,7 @@ struct GitHubRepositorySettingsView: View {
         case general = "General"
         case access = "Access"
         case rules = "Rules"
+        case integrations = "Integrations"
     }
 
     private enum Section { case about, topics, defaultBranch }
@@ -128,6 +129,7 @@ struct GitHubRepositorySettingsView: View {
                 case .general: generalSettings
                 case .access: GitHubRepositoryAccessView(details: details, service: service, isSaving: $isSaving)
                 case .rules: GitHubRepositoryRulesView(details: details, service: service, isSaving: $isSaving)
+                case .integrations: GitHubRepositoryIntegrationsView(details: details, service: service, isSaving: $isSaving)
                 }
             } else {
                 ContentUnavailableView(

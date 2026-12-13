@@ -139,6 +139,7 @@ struct GitHubRepositoryCodeView: View {
                 GeometryReader { geometry in
                     if directory.entries.isEmpty {
                         ContentUnavailableView("No Files", systemImage: "folder")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if geometry.size.width >= 670 {
                         HSplitView {
                             fileList(compact: false)

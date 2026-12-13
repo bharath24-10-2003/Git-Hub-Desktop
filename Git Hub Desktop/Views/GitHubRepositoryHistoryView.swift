@@ -125,12 +125,14 @@ struct GitHubRepositoryHistoryView: View {
             } actions: {
                 Button("Try Again", action: requestNextPage).buttonStyle(.bordered)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if request != nil {
             ProgressView("Loading commits…")
                 .controlSize(.small)
                 .padding(16)
         } else {
             ContentUnavailableView("No Commits", systemImage: "point.3.connected.trianglepath.dotted")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 

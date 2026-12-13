@@ -39,6 +39,9 @@ struct GitHubRepositoryOverview: View {
         case overview = "Overview"
         case code = "Code"
         case history = "History"
+        case activity = "Activity"
+
+        var usesBranches: Bool { self == .code || self == .history }
     }
 
     private enum Resource<Value> {
@@ -69,12 +72,13 @@ struct GitHubRepositoryOverview: View {
                     .opacity(tab == .overview ? 1 : 0)
                     .allowsHitTesting(tab == .overview)
                     .accessibilityHidden(tab != .overview)
-                if !openedBranchTabs.isEmpty || tab != .overview {
+                if !openedBranchTabs.isEmpty || tab.usesBranches {
                     branchTabs
-                        .opacity(tab == .overview ? 0 : 1)
-                        .allowsHitTesting(tab != .overview)
-                        .accessibilityHidden(tab == .overview)
+                        .opacity(tab.usesBranches ? 1 : 0)
+                        .allowsHitTesting(tab.usesBranches)
+                        .accessibilityHidden(!tab.usesBranches)
                 }
+                if tab == .activity { GitHubRepositoryActivityView(repository: summary, service: service) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
@@ -82,7 +86,7 @@ struct GitHubRepositoryOverview: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(nsColor: .windowBackgroundColor))
         .buttonBorderShape(.capsule)
-        .onChange(of: tab) { if tab != .overview { openedBranchTabs.insert(tab) } }
+        .onChange(of: tab) { if tab.usesBranches { openedBranchTabs.insert(tab) } }
         .task(id: detailsAttempt) {
             if details.value == nil { await load($details) { try await service.details(for: repository) } }
         }
@@ -194,7 +198,7 @@ struct GitHubRepositoryOverview: View {
                         }
                     }
                     .id(branch)
-                } else if tab != .overview {
+                } else if tab.usesBranches {
                     branchStatus
                 }
             }
@@ -206,25 +210,28 @@ struct GitHubRepositoryOverview: View {
             VStack(spacing: 0) {
                 RepositoryBranchToolbar(branches: branches) { Spacer() }
                 Divider()
-                if let error = branches.defaultBranchError {
-                    ContentUnavailableView {
-                        Label("Couldn’t Load the Default Branch", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(error).textSelection(.enabled)
-                    } actions: {
-                        Button("Try Again") { branchAttempt = UUID() }
+                Group {
+                    if let error = branches.defaultBranchError {
+                        ContentUnavailableView {
+                            Label("Couldn’t Load the Default Branch", systemImage: "exclamationmark.triangle")
+                        } description: {
+                            Text(error).textSelection(.enabled)
+                        } actions: {
+                            Button("Try Again") { branchAttempt = UUID() }
+                        }
+                    } else if branches.checkedDefaultBranch {
+                        ContentUnavailableView(
+                            "No Commits on the Default Branch", systemImage: "arrow.triangle.branch",
+                            description: Text("Choose another branch to browse its files and commits.")
+                        )
+                    } else {
+                        ProgressView("Loading default branch…")
+                            .controlSize(.small)
+                            .padding(16)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
-                } else if branches.checkedDefaultBranch {
-                    ContentUnavailableView(
-                        "No Commits on the Default Branch", systemImage: "arrow.triangle.branch",
-                        description: Text("Choose another branch to browse its files and commits.")
-                    )
-                } else {
-                    ProgressView("Loading default branch…")
-                        .controlSize(.small)
-                        .padding(16)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }

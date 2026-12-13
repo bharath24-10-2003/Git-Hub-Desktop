@@ -374,12 +374,16 @@ nonisolated struct GitHubRepositoryService: Sendable {
     }
 
     private func writeRuleset(_ payload: some Encodable, method: String, resource: String) async throws -> Ruleset {
+        try await requestJSON(payload, method: method, resource: resource)
+    }
+
+    private func requestJSON<Value: Decodable>(_ payload: some Encodable, method: String, resource: String) async throws -> Value {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appending(path: "ruleset.json")
+        let file = directory.appending(path: "payload.json")
         try encoder.encode(payload).write(to: file, options: .atomic)
         try Task.checkCancellation()
 
@@ -735,13 +739,228 @@ nonisolated struct GitHubRepositoryService: Sendable {
     }
 
     private func decode<Value: Decodable>(_ result: GitHubCLIResult) throws -> Value {
+        try decode(Data(result.standardOutput.utf8))
+    }
+
+    private func decode<Value: Decodable>(_ data: Data) throws -> Value {
         let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let value = try decoder.singleValueContainer()
+            let text = try value.decode(String.self)
+            if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(text) { return date }
+            return try Date.ISO8601FormatStyle().parse(text)
+        }
         do {
-            return try decoder.decode(Value.self, from: Data(result.standardOutput.utf8))
+            return try decoder.decode(Value.self, from: data)
         } catch {
             throw GitHubRepositoryError.requestFailed("GitHub returned repository data the app couldn’t read.")
         }
+    }
+}
+
+extension GitHubRepositoryService {
+    struct Cursor: Equatable, Sendable {
+        fileprivate let query: String
+    }
+
+    struct Page<Item: Sendable>: Sendable {
+        let items: [Item]
+        let next: Cursor?
+    }
+
+    private struct HTTPResponse {
+        let status: Int
+        let body: Data
+        let next: Cursor?
+
+        init(output: String) throws {
+            var response = output.replacingOccurrences(of: "\r\n", with: "\n")[...]
+            var headers: Substring?
+            while response.hasPrefix("HTTP/"), let boundary = response.range(of: "\n\n") {
+                headers = response[..<boundary.lowerBound]
+                response = response[boundary.upperBound...]
+            }
+            guard let headers, let first = headers.split(separator: "\n").first,
+                  let status = first.split(separator: " ").dropFirst().first.flatMap({ Int($0) }) else {
+                throw GitHubRepositoryError.requestFailed("GitHub returned an API response the app couldn’t read.")
+            }
+            self.status = status
+            body = Data(response.utf8)
+            let link = headers.split(separator: "\n").first { $0.lowercased().hasPrefix("link:") }
+            let nextURL = link.flatMap { $0.firstMatch(of: /<([^>]+)>;\s*rel="next"/) }.map { String($0.1) }
+            if let nextURL, let url = URLComponents(string: nextURL), url.scheme == "https", url.host == "api.github.com",
+               url.user == nil, url.password == nil, let query = url.percentEncodedQuery, !query.isEmpty {
+                next = Cursor(query: query)
+            } else {
+                next = nil
+            }
+        }
+    }
+
+    private func response(_ resource: String) async throws -> HTTPResponse {
+        try Task.checkCancellation()
+        let result = try await runRequest(resource, method: "GET", arguments: [
+            "--include", "-H", "Accept: application/vnd.github+json", "-H", "X-GitHub-Api-Version: 2026-03-10"
+        ])
+        try Task.checkCancellation()
+        return try HTTPResponse(output: result.standardOutput)
+    }
+
+    private func page<Item: Decodable & Sendable>(_ resource: String, query: String, cursor: Cursor?) async throws -> Page<Item> {
+        let requestedQuery = cursor?.query ?? query
+        let response = try await response("\(resource)?\(requestedQuery)")
+        let items: [Item] = response.status == 204 ? [] : try decode(response.body)
+        return Page(items: items, next: response.next?.query == requestedQuery ? nil : response.next)
+    }
+
+    func activity(for repository: GitHubRepositorySummary, period: GitHubRepositoryActivity.Period,
+                  cursor: Cursor? = nil) async throws -> Page<GitHubRepositoryActivity> {
+        try await page("repos/\(repository.fullName)/activity", query: "per_page=30&direction=desc&time_period=\(period.rawValue)", cursor: cursor)
+    }
+
+    func contributors(for repository: GitHubRepositorySummary) async throws -> GitHubRepositoryContributors {
+        let result = try await response("repos/\(repository.fullName)/stats/contributors")
+        if result.status == 202 { return .preparing }
+        if result.status == 204 { return .ready([]) }
+        let rows: [GitHubRepositoryContributor] = try decode(result.body)
+        return .ready(rows.sorted {
+            if $0.total != $1.total { return $0.total > $1.total }
+            return ($0.author?.login ?? "").localizedStandardCompare($1.author?.login ?? "") == .orderedAscending
+        })
+    }
+
+    func traffic(_ metric: GitHubRepositoryTraffic.Metric, for repository: GitHubRepositorySummary) async throws -> GitHubRepositoryTraffic {
+        try await get("repos/\(repository.fullName)/traffic/\(metric.rawValue)?per=day")
+    }
+
+    func trafficReferrers(for repository: GitHubRepositorySummary) async throws -> [GitHubRepositoryReferral] {
+        try await get("repos/\(repository.fullName)/traffic/popular/referrers")
+    }
+
+    func trafficPaths(for repository: GitHubRepositorySummary) async throws -> [GitHubRepositoryPopularPath] {
+        try await get("repos/\(repository.fullName)/traffic/popular/paths")
+    }
+
+    func webhooks(for repository: GitHubRepositorySummary) async throws -> [GitHubRepositoryWebhook] {
+        let pages: [[GitHubRepositoryWebhook]] = try await get("repos/\(repository.fullName)/hooks?per_page=100", arguments: ["--paginate", "--slurp"])
+        return pages.flatMap { $0 }
+    }
+
+    func webhookDeliveries(for webhook: GitHubRepositoryWebhook, in repository: GitHubRepositorySummary,
+                           filter: GitHubWebhookDelivery.Filter = .all, cursor: Cursor? = nil) async throws -> Page<GitHubWebhookDelivery> {
+        let status = filter == .all ? "" : "&status=\(filter.rawValue)"
+        return try await page("repos/\(repository.fullName)/hooks/\(webhook.id)/deliveries", query: "per_page=30\(status)", cursor: cursor)
+    }
+
+    func saveWebhook(_ draft: GitHubWebhookDraft, from original: GitHubRepositoryWebhook?,
+                     in repository: GitHubRepositorySummary, account: String) async throws {
+        let payload = try draft.request(from: original)
+        let current = try await integrationRepository(repository, account: account)
+        let hooks = "repos/\(current.fullName)/hooks"
+        if let original {
+            let endpoint = "\(hooks)/\(original.id)"
+            let latest: GitHubRepositoryWebhook = try await get(endpoint)
+            guard latest.configurationMatches(original) else { throw GitHubRepositoryError.settingsChanged }
+            try await updateWebhook(payload, endpoint: endpoint)
+        } else {
+            let _: GitHubRepositoryWebhook = try await requestJSON(payload, method: "POST", resource: hooks)
+        }
+    }
+
+    private func updateWebhook(_ payload: GitHubWebhookRequest, endpoint: String) async throws {
+        // Use the config-specific endpoint so the hook update cannot clear an omitted signing secret.
+        let metadata = GitHubWebhookRequest(name: nil, active: payload.active, events: payload.events, config: nil)
+        var metadataSaved = false
+        var configurationSaved = false
+        do {
+            if metadata.active == false {
+                let _: GitHubRepositoryWebhook = try await requestJSON(metadata, method: "PATCH", resource: endpoint)
+                metadataSaved = true
+            }
+            if let config = payload.config {
+                let _: GitHubRepositoryWebhook.Config = try await requestJSON(config, method: "PATCH", resource: "\(endpoint)/config")
+                configurationSaved = true
+            }
+            if !metadata.isEmpty && !metadataSaved {
+                let _: GitHubRepositoryWebhook = try await requestJSON(metadata, method: "PATCH", resource: endpoint)
+            }
+        } catch {
+            guard metadataSaved || configurationSaved else { throw error }
+            let latest: GitHubRepositoryWebhook? = try? await get(endpoint)
+            throw GitHubWebhookPartialSave(updated: latest, configurationSaved: configurationSaved, cause: error.localizedDescription)
+        }
+    }
+
+    func deleteWebhook(_ webhook: GitHubRepositoryWebhook, in repository: GitHubRepositorySummary, account: String) async throws {
+        let current = try await integrationRepository(repository, account: account)
+        let endpoint = "repos/\(current.fullName)/hooks/\(webhook.id)"
+        let latest: GitHubRepositoryWebhook = try await get(endpoint)
+        guard latest.configurationMatches(webhook) else { throw GitHubRepositoryError.settingsChanged }
+        _ = try await runRequest(endpoint, method: "DELETE", arguments: ["--silent"])
+    }
+
+    func deployKeys(for repository: GitHubRepositorySummary) async throws -> [GitHubRepositoryDeployKey] {
+        let pages: [[GitHubRepositoryDeployKey]] = try await get("repos/\(repository.fullName)/keys?per_page=100", arguments: ["--paginate", "--slurp"])
+        return pages.flatMap { $0 }
+    }
+
+    func addDeployKey(_ draft: GitHubDeployKeyDraft, to repository: GitHubRepositorySummary, account: String) async throws -> GitHubRepositoryDeployKey {
+        let payload = try draft.request()
+        let current = try await integrationRepository(repository, account: account)
+        return try await requestJSON(payload, method: "POST", resource: "repos/\(current.fullName)/keys")
+    }
+
+    func deleteDeployKey(_ key: GitHubRepositoryDeployKey, in repository: GitHubRepositorySummary, account: String) async throws {
+        let current = try await integrationRepository(repository, account: account)
+        _ = try await runRequest("repos/\(current.fullName)/keys/\(key.id)", method: "DELETE", arguments: ["--silent"])
+    }
+
+    private func integrationRepository(_ repository: GitHubRepositorySummary, account: String) async throws -> GitHubRepositorySummary {
+        let details = try await confirmedRepository(repository, account: account)
+        guard !details.summary.archived else { throw GitHubRepositoryError.settingsChanged }
+        return details.summary
+    }
+
+    func appInstallations(for details: Details) async throws -> GitHubRepositoryInstallations? {
+        struct Installations: Decodable { let installations: [GitHubRepositoryInstallation] }
+        struct Repositories: Decodable {
+            struct Repository: Decodable { let id: Int64 }
+            let repositories: [Repository]
+        }
+        let repository = details.summary
+        let arguments = ["--paginate", "--slurp"]
+        let pages: [Installations]
+        do {
+            if details.ownerKind == .organization {
+                do { pages = try await get("orgs/\(repository.owner)/installations?per_page=100", arguments: arguments) }
+                catch let error as GitHubRepositoryError where error.isRestrictedResource {
+                    pages = try await get("user/installations?per_page=100", arguments: arguments)
+                }
+            } else {
+                pages = try await get("user/installations?per_page=100", arguments: arguments)
+            }
+        } catch let error as GitHubRepositoryError where error.isRestrictedResource {
+            return nil
+        }
+
+        var apps: [GitHubRepositoryInstallation] = []
+        var incomplete = false
+        var seen = Set<Int64>()
+        for installation in pages.flatMap(\.installations) where seen.insert(installation.id).inserted {
+            guard installation.account?.login.caseInsensitiveCompare(repository.owner) == .orderedSame else { continue }
+            if installation.repositorySelection == "all" {
+                apps.append(installation)
+                continue
+            }
+            do {
+                let pages: [Repositories] = try await get("user/installations/\(installation.id)/repositories?per_page=100", arguments: arguments)
+                if pages.contains(where: { $0.repositories.contains { $0.id == repository.id } }) { apps.append(installation) }
+            } catch let error as GitHubRepositoryError where error.isRestrictedResource {
+                incomplete = true
+            }
+        }
+        return GitHubRepositoryInstallations(installations: apps.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending },
+                                             incomplete: incomplete)
     }
 }
 
@@ -808,6 +1027,14 @@ nonisolated enum GitHubRepositoryError: LocalizedError {
         switch self {
         case .cliUnavailable, .signInRequired: true
         case .notFound, .settingsChanged, .rulesetChanged, .accountChanged, .requestFailed: false
+        }
+    }
+
+    fileprivate var isRestrictedResource: Bool {
+        switch self {
+        case .notFound: true
+        case .requestFailed(let message): message.contains("HTTP 403")
+        default: false
         }
     }
 
