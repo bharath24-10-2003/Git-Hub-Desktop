@@ -307,9 +307,10 @@ nonisolated struct GitHubRepositoryService: Sendable {
         try await get("repos/\(repository.fullName)")
     }
 
-    func collaborators(for repository: GitHubRepositorySummary) async throws -> [Collaborator] {
+    func collaborators(for repository: GitHubRepositorySummary, directOnly: Bool = false) async throws -> [Collaborator] {
+        let affiliation = directOnly ? "direct" : "all"
         let pages: [[Collaborator]] = try await get(
-            "repos/\(repository.fullName)/collaborators?affiliation=all&per_page=100", arguments: ["--paginate", "--slurp"]
+            "repos/\(repository.fullName)/collaborators?affiliation=\(affiliation)&per_page=100", arguments: ["--paginate", "--slurp"]
         )
         var seen = Set<Int64>()
         return pages.joined().filter { seen.insert($0.id).inserted }
@@ -323,6 +324,67 @@ nonisolated struct GitHubRepositoryService: Sendable {
         var seen = Set<Int64>()
         return pages.joined().filter { $0.expired != true && seen.insert($0.id).inserted }
             .sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
+    }
+
+    func updateCollaboratorRole(
+        _ collaborator: Collaborator, to role: CollaboratorRole, in repository: GitHubRepositorySummary, account: String
+    ) async throws {
+        let current = try await confirmedAccessRepository(repository, account: account)
+        guard current.ownerKind == .organization else {
+            throw GitHubRepositoryError.requestFailed("GitHub supports changing collaborator roles on organization repositories.")
+        }
+        let resource = try await confirmedCollaboratorEndpoint(collaborator, in: current)
+        try Task.checkCancellation()
+        let result = try await runRequest(resource, method: "PUT", arguments: ["-f", "permission=\(role.apiPermission)"])
+        guard result.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            // GitHub can create an invitation if access was removed after the confirmation check.
+            if let invitation: Invitation = try? decode(result), invitation.invitee?.id == collaborator.id {
+                let invitationEndpoint = "repos/\(current.summary.fullName)/invitations/\(invitation.id)"
+                do {
+                    _ = try await runRequest(invitationEndpoint, method: "DELETE", arguments: ["--silent"])
+                } catch {
+                    throw GitHubRepositoryError.requestFailed("GitHub created an invitation because access changed. Check the Invitations list before retrying.")
+                }
+                throw GitHubRepositoryError.settingsChanged
+            }
+            throw GitHubRepositoryError.requestFailed("GitHub returned an unexpected response. Refresh Access before retrying.")
+        }
+    }
+
+    func removeCollaborator(_ collaborator: Collaborator, from repository: GitHubRepositorySummary, account: String) async throws {
+        let current = try await confirmedAccessRepository(repository, account: account)
+        let resource = try await confirmedCollaboratorEndpoint(collaborator, in: current)
+        try Task.checkCancellation()
+        _ = try await runRequest(resource, method: "DELETE", arguments: ["--silent"])
+    }
+
+    func cancelInvitation(_ invitation: Invitation, in repository: GitHubRepositorySummary, account: String) async throws {
+        let current = try await confirmedAccessRepository(repository, account: account)
+        let pending = try await pendingInvitations(for: current.summary)
+        guard pending.contains(where: { $0.id == invitation.id }) else {
+            throw GitHubRepositoryError.settingsChanged
+        }
+        try Task.checkCancellation()
+        _ = try await runRequest("repos/\(current.summary.fullName)/invitations/\(invitation.id)", method: "DELETE", arguments: ["--silent"])
+    }
+
+    private func confirmedAccessRepository(_ repository: GitHubRepositorySummary, account: String) async throws -> Details {
+        let current = try await confirmedRepository(repository, account: account)
+        guard !current.summary.archived else { throw GitHubRepositoryError.settingsChanged }
+        return current
+    }
+
+    private func confirmedCollaboratorEndpoint(_ collaborator: Collaborator, in current: Details) async throws -> String {
+        guard let ownerKind = current.ownerKind, collaborator.canManage(in: current.summary) else {
+            throw GitHubRepositoryError.settingsChanged
+        }
+        let direct = try await collaborators(for: current.summary, directOnly: ownerKind == .organization)
+        guard let latest = direct.first(where: { $0.id == collaborator.id }),
+              latest.login.caseInsensitiveCompare(collaborator.login) == .orderedSame,
+              latest.roleTitle == collaborator.roleTitle else {
+            throw GitHubRepositoryError.settingsChanged
+        }
+        return "repos/\(current.summary.fullName)/collaborators/\(latest.login)"
     }
 
     func rulesets(for repository: GitHubRepositorySummary) async throws -> [Ruleset] {
@@ -1043,7 +1105,7 @@ nonisolated enum GitHubRepositoryError: LocalizedError {
         case .cliUnavailable: "Install GitHub CLI to connect to GitHub."
         case .signInRequired: "Sign in to GitHub CLI in Settings, then try again."
         case .notFound: "GitHub couldn’t find this resource."
-        case .accountChanged: "The active GitHub account changed. Refresh Notifications to continue."
+        case .accountChanged: "The active GitHub account changed. Refresh this view to continue."
         case .settingsChanged: "These settings changed on GitHub. Reload to review the latest values before saving."
         case .rulesetChanged: "This ruleset changed on GitHub. Reload it and review the latest rules before saving."
         case .requestFailed(let message): message.isEmpty ? "GitHub couldn’t complete the request." : message

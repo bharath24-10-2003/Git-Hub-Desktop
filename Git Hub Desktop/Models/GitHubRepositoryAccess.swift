@@ -34,6 +34,10 @@ extension GitHubRepositoryService {
             return CollaboratorRole.allCases.reversed().first { permissions?[$0.apiPermission] == true }?.title
         }
 
+        func canManage(in repository: GitHubRepositorySummary) -> Bool {
+            Invitee.isValidLogin(login) && login.caseInsensitiveCompare(repository.owner) != .orderedSame
+        }
+
         private enum CodingKeys: String, CodingKey {
             case id, login, permissions
             case profileURL = "html_url"

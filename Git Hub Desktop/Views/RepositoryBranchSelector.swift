@@ -1,6 +1,5 @@
 import SwiftUI
 
-@MainActor
 @Observable
 final class RepositoryBranchSelection {
     typealias Branch = GitHubRepositoryService.Branch

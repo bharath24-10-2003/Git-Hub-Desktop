@@ -16,13 +16,23 @@ struct GitHubRepositoryAccessView: View {
     @State private var section = Section.collaborators
     @State private var query = ""
     @State private var collaborators: Result<[Collaborator], Error>?
+    @State private var directCollaborators: Result<[Collaborator], Error>?
     @State private var invitations: Result<[Invitation], Error>?
+    @State private var account: Result<String, Error>?
     @State private var refreshID = UUID()
     @State private var showingInvitation = false
+    @State private var accessAction: RepositoryAccessAction?
     @State private var notice: String?
 
     private var repository: GitHubRepositorySummary { details.summary }
     private var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var managementAccount: String? { details.canEditGeneralSettings ? try? account?.get() : nil }
+    private var managementError: Error? {
+        guard details.canEditGeneralSettings else { return nil }
+        if case .failure(let error) = account { return error }
+        if section == .collaborators, case .failure(let error) = directCollaborators { return error }
+        return nil
+    }
     private var unavailableInviteeIDs: Set<Int64> {
         let collaboratorIDs = (try? collaborators?.get())?.map(\.id) ?? []
         let inviteeIDs = (try? invitations?.get())?.compactMap { $0.invitee?.id } ?? []
@@ -52,7 +62,16 @@ struct GitHubRepositoryAccessView: View {
                         .foregroundStyle(.green)
                 }
 
-                Text(section == .collaborators ? "Roles show each collaborator’s highest level of access." : "Recipients can accept invitations on GitHub.")
+                if let managementError {
+                    Label("Access actions unavailable. \(managementError.localizedDescription)", systemImage: "exclamationmark.triangle")
+                        .appFont(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+
+                Text(section == .collaborators
+                     ? "Roles include team and organization access. Row actions apply to direct access."
+                     : "Recipients can accept invitations on GitHub.")
                     .appFont(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -62,6 +81,8 @@ struct GitHubRepositoryAccessView: View {
 
             switch section {
             case .collaborators:
+                let direct = (try? (details.ownerKind == .personal ? collaborators : directCollaborators)?.get()) ?? []
+                let directByID = Dictionary(uniqueKeysWithValues: direct.map { ($0.id, $0) })
                 results(collaborators, emptyTitle: "No Collaborators", listTitle: "Repository Collaborators") { member in
                     matches(member.login, member.roleTitle)
                 } row: { member in
@@ -74,6 +95,9 @@ struct GitHubRepositoryAccessView: View {
                         }
                         Spacer(minLength: 8)
                         roleBadge(member.roleTitle)
+                        if managementAccount != nil, let directMember = directByID[member.id], directMember.canManage(in: repository) {
+                            collaboratorMenu(directMember)
+                        }
                     }
                     .padding(.vertical, 5)
                 }
@@ -93,6 +117,17 @@ struct GitHubRepositoryAccessView: View {
                         }
                         Spacer(minLength: 8)
                         roleBadge(invitation.roleTitle)
+                        if managementAccount != nil {
+                            Menu {
+                                Button("Cancel Invitation…", systemImage: "envelope.badge", role: .destructive) {
+                                    accessAction = .cancelInvitation(invitation)
+                                }
+                            } label: {
+                                Label("Actions for \(invitation.recipientName)", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+                        }
                     }
                     .padding(.vertical, 5)
                 }
@@ -102,9 +137,19 @@ struct GitHubRepositoryAccessView: View {
         .padding(.horizontal, 24)
         .padding(.top, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .buttonBorderShape(.capsule)
+        .disabled(isSaving)
         .onChange(of: section) { query = "" }
         .task(id: refreshID) { await load($collaborators) { try await service.collaborators(for: repository) } }
         .task(id: refreshID) { await load($invitations) { try await service.pendingInvitations(for: repository) } }
+        .task(id: refreshID) {
+            guard details.canEditGeneralSettings else { return }
+            await load($account) { try await service.accountLogin() }
+        }
+        .task(id: refreshID) {
+            guard details.canEditGeneralSettings, details.ownerKind == .organization else { return }
+            await load($directCollaborators) { try await service.collaborators(for: repository, directOnly: true) }
+        }
         .sheet(isPresented: $showingInvitation) {
             if let ownerKind = details.ownerKind {
                 RepositoryInvitationForm(
@@ -118,6 +163,30 @@ struct GitHubRepositoryAccessView: View {
                 }
             }
         }
+        .sheet(item: $accessAction) { action in
+            if let managementAccount {
+                RepositoryAccessActionSheet(action: action, repository: repository, account: managementAccount,
+                                            service: service, isSaving: $isSaving) { message in
+                    if let message { notice = message }
+                    refreshID = UUID()
+                }
+            }
+        }
+    }
+
+    private func collaboratorMenu(_ member: Collaborator) -> some View {
+        Menu {
+            if details.ownerKind == .organization {
+                Button("Change Role…", systemImage: "person.badge.key") { accessAction = .changeRole(member) }
+            }
+            Button("Remove Direct Access…", systemImage: "person.badge.minus", role: .destructive) {
+                accessAction = .removeCollaborator(member)
+            }
+        } label: {
+            Label("Actions for @\(member.login)", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
     }
 
     private var sectionPicker: some View {
@@ -195,13 +264,153 @@ struct GitHubRepositoryAccessView: View {
         search.isEmpty || name.localizedStandardContains(search) || role?.localizedStandardContains(search) == true
     }
 
-    private func load<Item>(_ state: Binding<Result<[Item], Error>?>, fetch: () async throws -> [Item]) async {
+    private func load<Value>(_ state: Binding<Result<Value, Error>?>, fetch: () async throws -> Value) async {
         state.wrappedValue = nil
         do {
             let items = try await fetch()
             if !Task.isCancelled { state.wrappedValue = .success(items) }
         } catch {
             if !Task.isCancelled { state.wrappedValue = .failure(error) }
+        }
+    }
+}
+
+private enum RepositoryAccessAction: Identifiable {
+    case changeRole(GitHubRepositoryService.Collaborator)
+    case removeCollaborator(GitHubRepositoryService.Collaborator)
+    case cancelInvitation(GitHubRepositoryService.Invitation)
+
+    var id: String {
+        switch self {
+        case .changeRole(let member): "role-\(member.id)"
+        case .removeCollaborator(let member): "remove-\(member.id)"
+        case .cancelInvitation(let invitation): "invitation-\(invitation.id)"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .changeRole: "Change Collaborator Role"
+        case .removeCollaborator: "Remove Direct Access"
+        case .cancelInvitation: "Cancel Invitation"
+        }
+    }
+
+    var recipient: String {
+        switch self {
+        case .changeRole(let member), .removeCollaborator(let member): "@\(member.login)"
+        case .cancelInvitation(let invitation): invitation.recipientName
+        }
+    }
+}
+
+private struct RepositoryAccessActionSheet: View {
+    private typealias Role = GitHubRepositoryService.CollaboratorRole
+
+    let action: RepositoryAccessAction
+    let repository: GitHubRepositorySummary
+    let account: String
+    let service: GitHubRepositoryService
+    @Binding var isSaving: Bool
+    let onRefresh: (String?) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var role: Role?
+    @State private var error: Error?
+
+    private var shouldReload: Bool {
+        switch error as? GitHubRepositoryError {
+        case .settingsChanged, .accountChanged, .notFound: true
+        default: false
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(action.title).appFont(.title2, weight: .bold).accessibilityAddTraits(.isHeader)
+                Text("\(action.recipient) · \(repository.fullName)")
+                    .appFont(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
+            switch action {
+            case .changeRole(let member):
+                if let currentRole = member.roleTitle {
+                    LabeledContent("Current Effective Role", value: currentRole)
+                }
+                Picker("Direct Role", selection: $role) {
+                    Text("Choose a role").tag(nil as Role?)
+                    ForEach(Role.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                }
+                .disabled(isSaving || shouldReload)
+                Text("Access granted through a team or organization can still give this collaborator a higher role.")
+                    .foregroundStyle(.secondary)
+            case .removeCollaborator:
+                Text("This removes repository access granted directly to \(action.recipient). Team or organization access can remain. GitHub may also delete private forks owned by this collaborator.")
+            case .cancelInvitation:
+                Text("After cancellation, \(action.recipient) can no longer accept this invitation.")
+            }
+
+            if let error {
+                Label(error.localizedDescription, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.red)
+                    .textSelection(.enabled)
+            }
+
+            HStack(spacing: 8) {
+                Spacer()
+                if isSaving { ProgressView().controlSize(.small).accessibilityLabel("Updating repository access") }
+                Button(shouldReload ? "Close" : "Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(isSaving)
+                if shouldReload {
+                    Button("Reload Access") { closeAndRefresh() }.buttonStyle(.borderedProminent)
+                } else if case .changeRole = action {
+                    Button("Save Role") { Task { await save() } }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isSaving || role == nil)
+                } else {
+                    Button(action.title, role: .destructive) { Task { await save() } }
+                        .buttonStyle(.bordered)
+                        .disabled(isSaving)
+                }
+            }
+            .controlSize(.large)
+        }
+        .appFont(.callout)
+        .padding(24)
+        .frame(width: 440)
+        .buttonBorderShape(.capsule)
+        .interactiveDismissDisabled(isSaving)
+    }
+
+    private func closeAndRefresh(_ message: String? = nil) {
+        dismiss()
+        onRefresh(message)
+    }
+
+    private func save() async {
+        guard !isSaving else { return }
+        isSaving = true
+        error = nil
+        defer { isSaving = false }
+
+        do {
+            switch action {
+            case .changeRole(let member):
+                guard let role else { return }
+                try await service.updateCollaboratorRole(member, to: role, in: repository, account: account)
+                closeAndRefresh("Set direct role for \(action.recipient) to \(role.title).")
+            case .removeCollaborator(let member):
+                try await service.removeCollaborator(member, from: repository, account: account)
+                closeAndRefresh("Removed direct access for \(action.recipient).")
+            case .cancelInvitation(let invitation):
+                try await service.cancelInvitation(invitation, in: repository, account: account)
+                closeAndRefresh("Cancelled the invitation for \(action.recipient).")
+            }
+        } catch {
+            self.error = error
         }
     }
 }

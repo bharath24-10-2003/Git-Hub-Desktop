@@ -331,8 +331,8 @@ struct PullRequestNotice: View {
 struct PullRequestWindowActions {
     let canCreate: Bool
     let canRefresh: Bool
-    let newPullRequest: @MainActor () -> Void
-    let refresh: @MainActor () -> Void
+    let newPullRequest: () -> Void
+    let refresh: () -> Void
 }
 
 extension FocusedValues {
