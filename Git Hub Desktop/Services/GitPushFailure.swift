@@ -1,11 +1,21 @@
 import Foundation
 
+nonisolated struct GitPushTarget {
+    let remote: String
+    let ref: String
+    let commit: String
+    let urls: [String]
+
+    var branch: String { String(ref.dropFirst("refs/heads/".count)) }
+}
+
 nonisolated struct GitPushFailure: LocalizedError {
     let result: GitResult
     let remoteToFetch: String?
+    let targetToCheck: GitPushTarget?
     let errorDescription: String?
 
-    init(result: GitResult, remote: String) {
+    init(result: GitResult, remote: String, target: GitPushTarget? = nil) {
         self.result = result
 
         let rejectedRefs = result.output.split(separator: "\n").compactMap { line -> String? in
@@ -18,6 +28,9 @@ nonisolated struct GitPushFailure: LocalizedError {
             $0 == "[rejected] (non-fast-forward)" || $0 == "[rejected] (fetch first)"
         }
         remoteToFetch = needsFetch ? remote : nil
+        let interrupted = ["timed out", "http 408", "returned error: 408", "unexpected disconnect", "remote end hung up", "connection reset"]
+            .contains { diagnostics.contains($0) } || rejectedRefs.contains { $0.hasPrefix("[remote failure]") }
+        targetToCheck = interrupted && !needsFetch ? target : nil
 
         if needsFetch {
             errorDescription = "The remote branch has commits your branch is missing. Fetch from \(remote), then review the branches before pushing again."
@@ -39,7 +52,7 @@ nonisolated struct GitPushFailure: LocalizedError {
             errorDescription = "Git couldn’t find the push destination. Verify the remote URL and your access to it."
         } else if diagnostics.contains("could not resolve host") || diagnostics.contains("could not resolve hostname") || diagnostics.contains("failed to connect") {
             errorDescription = "Git couldn’t connect to the remote. Check your connection and the remote address."
-        } else if diagnostics.contains("timed out") || diagnostics.contains("unexpected disconnect") || diagnostics.contains("remote end hung up") || rejectedRefs.contains(where: { $0.hasPrefix("[remote failure]") }) {
+        } else if interrupted {
             errorDescription = "Git lost contact with the remote. Check the branch on the remote before retrying, since the push may have reached it."
         } else if diagnostics.contains("src refspec") && diagnostics.contains("does not match any") {
             errorDescription = "Git couldn’t find a commit to push for this branch. Check that the branch exists and has a commit."

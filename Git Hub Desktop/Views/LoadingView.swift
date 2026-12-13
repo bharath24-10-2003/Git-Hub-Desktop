@@ -10,6 +10,7 @@ import SwiftUI
 struct LoadingView: View {
     let loadingMessage: String
     let isLoading: Bool
+    var cancel: (() -> Void)? = nil
     
     var body: some View {
         VStack(spacing: 16) {
@@ -22,6 +23,9 @@ struct LoadingView: View {
                 .foregroundColor(.primary)
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
+            if let cancel {
+                Button("Cancel Fetch", role: .cancel, action: cancel)
+            }
         }
         .padding(24)
         .frame(width: 280, height: 180)

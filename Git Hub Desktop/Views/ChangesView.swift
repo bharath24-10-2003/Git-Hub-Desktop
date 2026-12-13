@@ -46,6 +46,13 @@ struct ChangesView: View {
                 cherryPickSection
                     .padding(.top, error == nil ? 16 : 0)
             }
+            if viewModel.isReverting {
+                revertSection.padding(.top, 16)
+            }
+            if let failure = viewModel.revertFailure {
+                ErrorBannerView(failure: failure) { viewModel.revertFailure = nil }
+                    .padding(.horizontal)
+            }
             
             if viewModel.changedFiles.isEmpty {
                 if !viewModel.isCherryPicking, let error {
@@ -57,7 +64,7 @@ struct ChangesView: View {
                 NoChangesView(viewModel: viewModel, repo: repo)
             } else {
                 VStack {
-                    commitSection
+                    if !viewModel.isReverting { commitSection }
                     if !viewModel.isCherryPicking, let error {
                         ErrorBannerView(failure: error) {
                             self.error = nil
@@ -141,6 +148,30 @@ struct ChangesView: View {
         .padding(.horizontal)
     }
     
+    private var revertSection: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Revert in Progress")
+                    .appFont(.headline)
+                    .foregroundStyle(.orange)
+                Text("Resolve and stage conflicted files, then continue or abort the revert.")
+                    .appFont(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            SmallButton(title: "Abort Revert", tint: .red) {
+                Task { await viewModel.finishRevert(abort: true, at: repo) }
+            }
+            SmallProminentButton(title: "Continue Revert") {
+                Task { await viewModel.finishRevert(abort: false, at: repo) }
+            }
+            .disabled(viewModel.changedFiles.contains { $0.status == "Conflicted" })
+        }
+        .padding()
+        .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal)
+    }
+
     var rebaseWarningSection: some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {

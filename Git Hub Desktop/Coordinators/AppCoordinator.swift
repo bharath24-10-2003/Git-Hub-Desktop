@@ -71,6 +71,9 @@ final class AppCoordinator {
     private(set) var creationRequest: WorkspaceCreationRequest?
     var syncError: GitFailure?
     private(set) var failedPush: FailedPush?
+    private(set) var pushCheckMessage: String?
+    private(set) var checkingPushRemote = false
+    private var fetchTask: Task<Void, Never>?
     private var syncing = false
     private(set) var openingRepositoryOnGitHub = false
     private(set) var reloadingLocalRepository = false
@@ -144,7 +147,7 @@ final class AppCoordinator {
 
     var canUseBranchCommands: Bool {
         guard canUseWindowCommands, let repo = viewModel.selectedRepo, viewModel.loadedRepositoryID == repo.id else { return false }
-        return !viewModel.currentBranch.isEmpty && !viewModel.rebaseState.inProgress && !viewModel.mergeState.inProgress && !viewModel.isCherryPicking
+        return !viewModel.currentBranch.isEmpty && !viewModel.rebaseState.inProgress && !viewModel.mergeState.inProgress && !viewModel.isCherryPicking && !viewModel.isReverting
     }
 
     func showSection(_ section: RepoSection) {
@@ -160,7 +163,7 @@ final class AppCoordinator {
     }
 
     func selectRepository(_ repo: Repo) {
-        guard viewModel.store.repos.contains(repo) else { return }
+        guard !viewModel.isLoading, viewModel.store.repos.contains(repo) else { return }
         creationRequest = nil
         viewModel.selectedRepo = repo
         if !viewModel.activeSection.requiresLocalRepository { showSection(.changes) }
@@ -262,7 +265,7 @@ final class AppCoordinator {
     func canSync(_ operation: RepositorySyncOperation) -> Bool {
         guard canReloadLocalRepository else { return false }
         switch operation {
-        case .pull: return viewModel.loadedRepositoryID == viewModel.selectedRepo?.id && !viewModel.currentBranch.isEmpty && viewModel.hasUpstream == true
+        case .pull: return viewModel.loadedRepositoryID == viewModel.selectedRepo?.id && !viewModel.currentBranch.isEmpty && viewModel.hasUpstream == true && !viewModel.isReverting
         case .push: return viewModel.loadedRepositoryID == viewModel.selectedRepo?.id && !viewModel.currentBranch.isEmpty && viewModel.hasUpstream != nil
         case .fetch: return !viewModel.isBackgroundFetching
         }
@@ -288,10 +291,13 @@ final class AppCoordinator {
         let branch = viewModel.currentBranch
         syncing = true
         syncError = nil
-        failedPush = nil
+        clearFailedPush()
 
-        Task {
-            defer { syncing = false }
+        let task = Task {
+            defer {
+                syncing = false
+                if operation == .fetch { fetchTask = nil }
+            }
             guard viewModel.selectedRepo?.id == repo.id else { return }
             if operation != .fetch, !(await confirmBranch(branch, at: repo)) { return }
             do {
@@ -304,15 +310,29 @@ final class AppCoordinator {
                 if viewModel.selectedRepo?.id == repo.id {
                     failedPush = FailedPush(repositoryID: repo.id, failure: failure)
                 }
+            } catch is CancellationError {
+                // The fetch reconciles repository state before returning cancellation.
             } catch {
                 if viewModel.selectedRepo?.id == repo.id {
                     syncError = GitFailure(error)
                 }
             }
         }
+        if operation == .fetch { fetchTask = task }
     }
 
-    func clearFailedPush() { failedPush = nil }
+    var canCancelFetch: Bool { fetchTask?.isCancelled == false }
+
+    func cancelFetch() {
+        guard canCancelFetch else { return }
+        fetchTask?.cancel()
+        viewModel.loadingMessage = "Canceling fetch..."
+    }
+
+    func clearFailedPush() {
+        failedPush = nil
+        pushCheckMessage = nil
+    }
 
     func fetchAfterFailedPush() {
         guard let failedPush, viewModel.selectedRepo?.id == failedPush.repositoryID,
@@ -320,9 +340,37 @@ final class AppCoordinator {
         sync(.fetch, remote: remote)
     }
 
+    func checkRemoteAfterFailedPush() {
+        guard canUseWindowCommands, let repo = viewModel.selectedRepo, let failedPush,
+              failedPush.repositoryID == repo.id, let target = failedPush.failure.targetToCheck else { return }
+        syncing = true
+        syncError = nil
+        pushCheckMessage = nil
+        checkingPushRemote = true
+        Task {
+            defer {
+                syncing = false
+                checkingPushRemote = false
+            }
+            do {
+                let detail = try await viewModel.service.checkPush(target, at: repo.path)
+                guard viewModel.selectedRepo?.id == repo.id else { return }
+                if detail.confirmed { self.failedPush = nil }
+                pushCheckMessage = detail.message
+            } catch {
+                if viewModel.selectedRepo?.id == repo.id { syncError = GitFailure(error) }
+            }
+        }
+    }
+
     private func confirmBranch(_ expectedBranch: String, at repo: Repo) async -> Bool {
-        let current = try? await viewModel.service.getCurrentBranch(at: repo.path)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let current: String
+        do {
+            current = try await viewModel.service.getCurrentBranch(at: repo.path)
+        } catch {
+            if viewModel.selectedRepo?.id == repo.id { syncError = GitFailure(error) }
+            return false
+        }
         guard viewModel.selectedRepo?.id == repo.id else { return false }
         guard current == expectedBranch, viewModel.currentBranch == expectedBranch else {
             syncError = GitFailure("The current branch couldn’t be confirmed. Reload the repository and try again.")

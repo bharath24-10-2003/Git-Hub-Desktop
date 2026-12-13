@@ -38,7 +38,7 @@ struct StashesView: View {
                                     error = nil
                                     Task {
                                         do {
-                                            _ = try await viewModel.applyStash(at: repo, id: stash.id)
+                                            try await viewModel.applyStash(at: repo, commit: stash.commit)
                                         } catch {
                                             self.error = GitFailure(error)
                                         }
@@ -47,7 +47,7 @@ struct StashesView: View {
                                     error = nil
                                     Task {
                                         do {
-                                            _ = try await viewModel.popStash(at: repo, id: stash.id)
+                                            try await viewModel.popStash(at: repo, commit: stash.commit)
                                         } catch {
                                             self.error = GitFailure(error)
                                         }
@@ -56,7 +56,7 @@ struct StashesView: View {
                                     error = nil
                                     Task {
                                         do {
-                                            _ = try await viewModel.dropStash(at: repo, id: stash.id)
+                                            try await viewModel.dropStash(at: repo, commit: stash.commit)
                                         } catch {
                                             self.error = GitFailure(error)
                                         }
@@ -79,7 +79,7 @@ struct StashesView: View {
             }
             .reloadCommand(enabled: coordinator.canReloadLocalRepository && selectedStash == nil, action: coordinator.reloadLocalRepository)
         } detail: { stash in
-            CommitDiffDetailView(hash: stash.id, repo: repo, viewModel: viewModel)
+            CommitDiffDetailView(hash: stash.commit, isStash: true, repo: repo, viewModel: viewModel)
         }
     }
 }
@@ -227,7 +227,7 @@ struct SingleStashView: View {
     }
 
     private var stashIndex: String {
-        stash.id
+        stash.selector
             .replacingOccurrences(of: "stash@{", with: "")
             .replacingOccurrences(of: "}", with: "")
     }

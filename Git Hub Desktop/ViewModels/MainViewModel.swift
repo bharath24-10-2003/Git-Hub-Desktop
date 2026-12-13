@@ -29,6 +29,8 @@ class MainViewModel {
                 lastFetchFailure = nil
                 repositoryFailure = nil
                 assistantFailure = nil
+                isReverting = false
+                revertFailure = nil
                 localBranches = []
                 recentLocalBranches = []
                 remoteBranches = []
@@ -66,9 +68,12 @@ class MainViewModel {
     var tags: [String] = []
     
     var isCloning: Bool = false
+    private var isChangingStashes = false
     var isLoading: Bool = false
     var loadingMessage: String = "Loading..."
     var isCherryPicking: Bool = false
+    var isReverting = false
+    var revertFailure: GitFailure?
     var repositoryFailure: GitFailure?
     var assistantFailure: GitFailure?
     var historyBranch: String? = nil
@@ -134,12 +139,14 @@ class MainViewModel {
         let recent: [String]
         let remote: [String]
         let tags: [String]
+        let gitDirectory: URL
         do {
             branch = try await service.getCurrentBranch(at: path)
             local = try await service.getLocalBranches(at: path)
             recent = try await service.getRecentLocalBranches(at: path)
             remote = try await service.getRemoteBranches(at: path)
             tags = try await service.listTags(at: path)
+            gitDirectory = try await service.gitDirectory(at: path)
         } catch {
             if selectedRepo?.id == repo.id {
                 loadedRepositoryID = nil
@@ -150,8 +157,9 @@ class MainViewModel {
             throw error
         }
 
-        let cherryPickPath = URL(fileURLWithPath: path).appendingPathComponent(".git/CHERRY_PICK_HEAD").path
+        let cherryPickPath = gitDirectory.appendingPathComponent("CHERRY_PICK_HEAD").path
         let isCherryPickInProgress = FileManager.default.fileExists(atPath: cherryPickPath)
+        let isRevertInProgress = FileManager.default.fileExists(atPath: gitDirectory.appendingPathComponent("REVERT_HEAD").path)
         let rebase = await service.getRebaseState(at: path)
         let merge = await service.getMergeState(at: path)
 
@@ -185,6 +193,8 @@ class MainViewModel {
         self.tags = tags.filter { !$0.isEmpty }.sorted()
         currentBranch = branch
         isCherryPicking = isCherryPickInProgress
+        isReverting = isRevertInProgress
+        if !isReverting { revertFailure = nil }
         rebaseState = rebase
         mergeState = merge
         hasUpstream = tracking
@@ -275,12 +285,12 @@ class MainViewModel {
         }
     }
     
-    func getCommitFiles(hash: String, at repo: Repo) async throws -> [ChangedFile] {
-        return try await service.getCommitFiles(hash: hash, at: repo.path)
+    func getCommitFiles(hash: String, isStash: Bool = false, at repo: Repo) async throws -> [ChangedFile] {
+        return try await service.getCommitFiles(hash: hash, isStash: isStash, at: repo.path)
     }
     
-    func loadCommitDiff(hash: String, file: String, at repo: Repo) async throws -> FileDiff {
-        return try await service.getCommitDiff(hash: hash, file: file, at: repo.path)
+    func loadCommitDiff(hash: String, file: String, isStash: Bool = false, at repo: Repo) async throws -> FileDiff {
+        return try await service.getCommitDiff(hash: hash, file: file, isStash: isStash, at: repo.path)
     }
     
     // MARK: - Asynchronous Git Actions
@@ -471,10 +481,18 @@ class MainViewModel {
             self.isLoading = false
             self.commandLogViewModel.finish()
         }
-        let result = try await service.fetch(at: repo.path, remote: remote, onOutput: progressHandler, onError: progressHandler)
+        let result: GitResult
+        do {
+            result = try await service.fetch(
+                at: repo.path, remote: remote, onOutput: progressHandler, onError: progressHandler, cancellable: true
+            )
+        } catch {
+            await loadRepositoryData(for: repo)
+            throw error
+        }
+        await loadRepositoryData(for: repo)
         try result.checkSuccess()
         if selectedRepo?.id == repo.id { lastFetchFailure = nil }
-        await loadRepositoryData(for: repo)
         return result
     }
     
@@ -572,27 +590,33 @@ class MainViewModel {
     }
 
     @discardableResult
-    func checkout(branch: String, at repo: Repo) async throws -> GitResult {
-        self.loadingMessage = "Checking out branch..."
-        self.useRichLog = false
-        self.isLoading = true
-        defer { self.isLoading = false }
-        let result: GitResult
+    func checkout(branch: String, at repo: Repo, discardingChanges: Bool = false) async throws -> GitResult {
+        loadingMessage = "Checking out branch..."
+        useRichLog = false
+        isLoading = true
+        defer { isLoading = false }
+
+        let destination: String
+        let trackRemote: Bool
         if remoteBranches.contains(branch) {
-            let localBranchName = branch.split(separator: "/", maxSplits: 1).dropFirst().joined(separator: "/")
-            if localBranches.contains(localBranchName) {
-                result = try await service.checkout(branch: localBranchName, at: repo.path)
-            } else {
-                result = try await service.checkout(branch: branch, trackRemote: true, at: repo.path)
-            }
+            let localName = branch.split(separator: "/", maxSplits: 1).dropFirst().joined(separator: "/")
+            trackRemote = !localBranches.contains(localName)
+            destination = trackRemote ? branch : localName
         } else {
-            result = try await service.checkout(branch: branch, at: repo.path)
+            destination = branch
+            trackRemote = false
         }
-        
-        try result.checkSuccess()
-        
-        await loadRepositoryData(for: repo)
-        return result
+
+        do {
+            let result = try await service.switchBranch(
+                destination, trackRemote: trackRemote, discardingChanges: discardingChanges, at: repo.path
+            )
+            await loadRepositoryData(for: repo)
+            return result
+        } catch {
+            await loadRepositoryData(for: repo)
+            throw error
+        }
     }
 
     func requestBranchSwitch(branch: String, at repo: Repo) async throws -> Bool {
@@ -611,40 +635,38 @@ class MainViewModel {
         branch: String,
         at repo: Repo
     ) async throws {
-        var savedStash: String?
-        do {
-            if stashingChanges {
-                let previousStash = try await service.latestStashCommit(at: repo.path)
-                let result = try await service.stash(at: repo.path, includeUntracked: true)
-                try result.checkSuccess()
-                let latestStash = try await service.latestStashCommit(at: repo.path)
-                if latestStash != previousStash { savedStash = latestStash }
-            } else {
-                let result = try await service.discardAllChangesForBranchSwitch(at: repo.path)
-                try result.checkSuccess()
-            }
-            try await checkout(branch: branch, at: repo)
-        } catch {
-            await loadRepositoryData(for: repo)
-            let failure = GitFailure(error)
-            if savedStash != nil {
-                throw GitFailure("Switch failed. Your changes are saved in Stashes. \(failure.message)", result: failure.result)
-            }
-            throw failure
+        if !stashingChanges {
+            try await checkout(branch: branch, at: repo, discardingChanges: true)
+            return
         }
-        if applyStashAfterSwitch, let savedStash {
-            guard try await service.latestStashCommit(at: repo.path) == savedStash else {
-                throw GitFailure("The branch switched, but the stash list changed. Open Stashes to apply your saved changes.")
+
+        try await changeStashes(at: repo) {
+            let previousStash = try await service.latestStashCommit(at: repo.path)
+            try await service.stash(at: repo.path, includeUntracked: true).checkSuccess()
+            let currentStash = try await service.latestStashCommit(at: repo.path)
+            let savedStash = currentStash != previousStash ? currentStash : nil
+
+            do {
+                try await checkout(branch: branch, at: repo)
+            } catch {
+                let failure = GitFailure(error)
+                if savedStash != nil {
+                    throw GitFailure("Switch failed. Your changes are saved in Stashes. \(failure.message)", result: failure.result)
+                }
+                throw failure
             }
-            let result = try await service.popStash(at: repo.path)
-            await loadRepositoryData(for: repo)
-            if !result.isSuccess {
-                let failure = GitFailure(result)
-                throw GitFailure(result, message: "The branch switched, but applying the stash failed. \(failure.message)")
+
+            if applyStashAfterSwitch, let savedStash {
+                do {
+                    try await service.popStash(at: repo.path, commit: savedStash).checkSuccess()
+                } catch {
+                    let failure = GitFailure(error)
+                    throw GitFailure("The branch switched. \(failure.message)", result: failure.result)
+                }
             }
         }
     }
-    
+
     @discardableResult
     func createBranch(name: String, from sourceBranch: String? = nil, at repo: Repo) async throws -> GitResult {
         let result = try await service.createBranch(branch: name, from: sourceBranch, at: repo.path)
@@ -660,39 +682,71 @@ class MainViewModel {
     }
     
     func stash(at repo: Repo, message: String? = nil) async throws -> GitResult {
-        let result = try await service.stash(at: repo.path, message: message)
-        await loadRepositoryData(for: repo)
-        try result.checkSuccess()
-        return result
+        try await changeStashes(at: repo) {
+            let result = try await service.stash(at: repo.path, message: message)
+            try result.checkSuccess()
+            return result
+        }
     }
-    
-    func applyStash(at repo: Repo, id: String? = nil) async throws -> GitResult {
-        let result = try await service.applyStash(at: repo.path, id: id)
-        await loadRepositoryData(for: repo)
-        try result.checkSuccess()
-        return result
+
+    func applyStash(at repo: Repo, commit: String) async throws {
+        try await changeStashes(at: repo) {
+            try await service.applyStash(at: repo.path, commit: commit).checkSuccess()
+        }
     }
-    
-    func popStash(at repo: Repo, id: String? = nil) async throws -> GitResult {
-        let result = try await service.popStash(at: repo.path, id: id)
-        await loadRepositoryData(for: repo)
-        try result.checkSuccess()
-        return result
+
+    func popStash(at repo: Repo, commit: String) async throws {
+        try await changeStashes(at: repo) {
+            try await service.popStash(at: repo.path, commit: commit).checkSuccess()
+        }
     }
-    
-    func dropStash(at repo: Repo, id: String? = nil) async throws -> GitResult {
-        let result = try await service.dropStash(at: repo.path, id: id)
-        await loadRepositoryData(for: repo)
-        try result.checkSuccess()
-        return result
+
+    func dropStash(at repo: Repo, commit: String) async throws {
+        try await changeStashes(at: repo) {
+            try await service.dropStash(at: repo.path, commit: commit).checkSuccess()
+        }
     }
-    
+
+    private func changeStashes<Value>(at repo: Repo, action: () async throws -> Value) async throws -> Value {
+        guard !isChangingStashes else { throw GitFailure("Another stash operation is still running. Wait for it to finish and try again.") }
+        isChangingStashes = true
+        defer { isChangingStashes = false }
+        do {
+            let value = try await action()
+            await loadRepositoryData(for: repo)
+            return value
+        } catch {
+            await loadRepositoryData(for: repo)
+            throw error
+        }
+    }
+
     @discardableResult
     func revertCommit(_ hash: String, at repo: Repo) async throws -> GitResult {
         let result = try await service.revert(commit: hash, at: repo.path)
         await loadRepositoryData(for: repo)
+        if !result.isSuccess, selectedRepo?.id == repo.id, isReverting {
+            revertFailure = GitFailure(result)
+            activeSection = .changes
+        }
         try result.checkSuccess()
         return result
+    }
+
+    func finishRevert(abort: Bool, at repo: Repo) async {
+        guard isReverting, !isLoading else { return }
+        loadingMessage = abort ? "Aborting revert..." : "Continuing revert..."
+        useRichLog = false
+        isLoading = true
+        revertFailure = nil
+        defer { isLoading = false }
+        do {
+            let result = try await service.finishRevert(abort: abort, at: repo.path)
+            await loadRepositoryData(for: repo)
+            try result.checkSuccess()
+        } catch {
+            if selectedRepo?.id == repo.id { revertFailure = GitFailure(error) }
+        }
     }
     
     @discardableResult

@@ -36,6 +36,8 @@ struct GitCommandLogView: View {
                         .font(.title2)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(viewModel.isRunning ? "Hide Git Log" : "Close")
+                .help(viewModel.isRunning ? "Hide Git Log. The command will keep running." : "Close")
                 .padding(.leading, 16)
             }
             .padding()

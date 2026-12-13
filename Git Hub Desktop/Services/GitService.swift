@@ -35,6 +35,28 @@ enum GitError: Error, LocalizedError {
 nonisolated final class GitService {
     
     private let gitPath = "/usr/bin/git"
+
+    private final class ProcessInterruption: @unchecked Sendable {
+        private let process: Process
+        private let lock = NSLock()
+        private var cancelled = false
+
+        init(process: Process) { self.process = process }
+
+        func start() throws {
+            lock.lock()
+            defer { lock.unlock() }
+            if cancelled { throw CancellationError() }
+            try process.run()
+        }
+
+        func cancel() {
+            lock.lock()
+            defer { lock.unlock() }
+            cancelled = true
+            if process.isRunning { process.interrupt() }
+        }
+    }
     
     // Core runner
     @discardableResult
@@ -43,7 +65,8 @@ nonisolated final class GitService {
         at repoPath: String? = nil,
         stdin: Data? = nil,
         onOutput: (@Sendable (String) -> Void)? = nil,
-        onError: (@Sendable (String) -> Void)? = nil
+        onError: (@Sendable (String) -> Void)? = nil,
+        cancellable: Bool = false
     ) async throws -> GitResult {
         var finalArgs = args
         // Force Git to emit progress for long-running commands where appropriate
@@ -148,24 +171,30 @@ nonisolated final class GitService {
             }
         }
         
+        let interruption = ProcessInterruption(process: process)
         do {
-            try process.run()
-            if let stdin = stdin {
-                inputPipe.fileHandleForWriting.write(stdin)
-                inputPipe.fileHandleForWriting.closeFile()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    process.terminationHandler = { _ in continuation.resume() }
+                    do {
+                        try interruption.start()
+                        if let stdin {
+                            inputPipe.fileHandleForWriting.write(stdin)
+                            inputPipe.fileHandleForWriting.closeFile()
+                        }
+                    } catch {
+                        process.terminationHandler = nil
+                        continuation.resume(throwing: error)
+                    }
+                }
+            } onCancel: {
+                if cancellable { interruption.cancel() }
             }
         } catch {
             print("GitService: Failed to start process: \(error.localizedDescription)")
             outputPipe.fileHandleForReading.readabilityHandler = nil
             errorPipe.fileHandleForReading.readabilityHandler = nil
             throw error
-        }
-        
-        // Wait for process to exit without blocking a thread
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            process.terminationHandler = { _ in
-                continuation.resume()
-            }
         }
         
         // Clean up readability handlers
@@ -208,6 +237,7 @@ nonisolated final class GitService {
         if !result.isSuccess {
             print("GitService: Error Output: '\(result.error)'")
         }
+        if cancellable { try Task.checkCancellation() }
         
         return result
     }
@@ -307,16 +337,108 @@ extension GitService {
     // Push / Pull
     @discardableResult
     func push(at repo: String, branch: String, setUpstream: Bool = false, onOutput: (@Sendable (String) -> Void)? = nil, onError: (@Sendable (String) -> Void)? = nil) async throws -> GitResult {
-        let remote = "origin"
-        let ref = "refs/heads/\(branch)"
-        var args = ["push", "--porcelain"]
+        let source = "refs/heads/\(branch)"
+        let target = try await pushTarget(branch: branch, setUpstream: setUpstream, at: repo)
+        var args = ["push", "--porcelain", "--no-follow-tags"]
         if setUpstream { args.append("--set-upstream") }
-        args += ["--", remote, "\(ref):\(ref)"]
+        // Git needs the branch name when configuring its upstream. A regular push can pin the commit.
+        args += ["--", target.remote, "\(setUpstream ? source : target.commit):\(target.ref)"]
         let result = try await run(args, at: repo, onOutput: onOutput, onError: onError)
-        guard result.isSuccess else { throw GitPushFailure(result: result, remote: remote) }
+        guard result.isSuccess else { throw GitPushFailure(result: result, remote: target.remote, target: target) }
         return result
     }
-    
+
+    func pushTarget(branch: String, setUpstream: Bool, at repo: String) async throws -> GitPushTarget {
+        let source = "refs/heads/\(branch)"
+        let tip = try await run(["rev-parse", "--verify", "--end-of-options", "\(source)^{commit}"], at: repo)
+        guard tip.isSuccess else {
+            throw GitFailure(tip, message: "Git couldn’t find a commit on \(branch) to push. Check that the branch exists and has a commit.")
+        }
+
+        let format = "%(refname)%09%(push:remotename)%09%(push:remoteref)%09%(upstream:remotename)%09%(upstream:remoteref)"
+        let refs = try await run(["for-each-ref", "--format=\(format)", source], at: repo)
+        try refs.checkSuccess()
+        let fields = refs.output.split(separator: "\n")
+            .map { $0.split(separator: "\t", omittingEmptySubsequences: false) }
+            .first { $0.count == 5 && $0[0] == source }
+        guard let fields else { throw GitFailure("The local branch changed. Reload the repository before pushing.") }
+
+        let remote: String
+        if !fields[1].isEmpty {
+            remote = String(fields[1])
+        } else {
+            let available = try await run(["remote"], at: repo)
+            try available.checkSuccess()
+            let names = available.output.split(separator: "\n")
+            if names.count == 1, let name = names.first {
+                remote = String(name)
+            } else if names.contains("origin") {
+                remote = "origin"
+            } else {
+                throw GitFailure("Git couldn’t choose a push remote. Configure the branch’s push remote and try again.")
+            }
+        }
+
+        let ref: String
+        if !fields[2].isEmpty {
+            ref = String(fields[2])
+        } else {
+            let config = try await run(["config", "--get", "push.default"], at: repo)
+            if config.exitCode != 1 || !config.error.isEmpty { try config.checkSuccess() }
+            let mode = config.output.lowercased()
+            let upstreamRemote = fields[3]
+            let upstreamRef = fields[4]
+
+            if mode == "nothing" {
+                throw GitFailure("Git is configured to require an explicit push refspec. Configure a destination for \(branch) and try again.")
+            }
+            if mode == "upstream", !setUpstream {
+                guard upstreamRemote == remote, !upstreamRef.isEmpty else {
+                    throw GitFailure("The push remote differs from the branch’s configured upstream. Check the branch’s push settings and try again.")
+                }
+                ref = String(upstreamRef)
+            } else {
+                if !setUpstream, ["", "simple"].contains(mode), upstreamRemote == remote,
+                   !upstreamRef.isEmpty, upstreamRef != source {
+                    throw GitFailure("The upstream branch has a different name. Configure a push refspec or use the upstream push mode before pushing.")
+                }
+                ref = source
+            }
+        }
+        guard ref.hasPrefix("refs/heads/") else { throw GitFailure("The configured push destination is not a branch.") }
+
+        let destinations = try await run(["remote", "get-url", "--push", "--all", "--", remote], at: repo)
+        try destinations.checkSuccess()
+        let urls = destinations.output.split(separator: "\n").map(String.init)
+        guard !urls.isEmpty else { throw GitFailure("Git couldn’t find a push URL for \(remote). Check the remote settings.") }
+        return GitPushTarget(remote: remote, ref: ref, commit: tip.output, urls: urls)
+    }
+
+    func checkPush(_ target: GitPushTarget, at repo: String) async throws -> (confirmed: Bool, message: String) {
+        var matching = 0
+        var found = 0
+        for url in target.urls {
+            let result = try await run(["ls-remote", "--refs", "--", url, target.ref], at: repo)
+            try result.checkSuccess()
+            let commit = result.output.split(separator: "\n")
+                .map { $0.split(separator: "\t", maxSplits: 1) }
+                .first { $0.count == 2 && $0[1] == target.ref }?.first
+            if commit != nil { found += 1 }
+            if commit == target.commit[...] { matching += 1 }
+        }
+        let branch = "\(target.remote)/\(target.branch)"
+        if matching == target.urls.count {
+            return (true, "The commit you pushed is at the tip of \(branch).")
+        }
+        if matching > 0 {
+            return (false, "The commit is at the tip of \(branch) on \(matching) of \(target.urls.count) push destinations. Review the other destinations before retrying.")
+        }
+        if found == 0 {
+            return (false, "The branch \(branch) is currently missing on the push destination. Review it before retrying.")
+        }
+        return (false, "\(branch) has a different tip. Fetch and compare its history before retrying.")
+    }
+
     @discardableResult
     func pull(at repo: String, onOutput: (@Sendable (String) -> Void)? = nil, onError: (@Sendable (String) -> Void)? = nil) async throws -> GitResult {
         try await run(["pull"], at: repo, onOutput: onOutput, onError: onError)
@@ -338,7 +460,7 @@ extension GitService {
     
     @discardableResult
     func rebase(branch: String, at repo: String) async throws -> GitResult {
-        try await run(["pull", "--rebase", "origin", branch], at: repo)
+        try await run(["rebase", "--", branch], at: repo)
     }
     // Log
     func log(branch: String? = nil, at repo: String) async throws -> [Commit] {
@@ -390,9 +512,9 @@ extension GitService {
     }
 
     // Commit Diff Files
-    func getCommitFiles(hash: String, at repo: String) async throws -> [ChangedFile] {
+    func getCommitFiles(hash: String, isStash: Bool = false, at repo: String) async throws -> [ChangedFile] {
         let args: [String]
-        if hash.hasPrefix("stash@{") {
+        if isStash || hash.hasPrefix("stash@{") {
             args = ["diff", "--name-status", "\(hash)^1", hash]
         } else {
             args = ["diff-tree", "--no-commit-id", "--name-status", "-r", hash]
@@ -403,9 +525,9 @@ extension GitService {
     }
     
     // Commit Diff
-    func getCommitDiff(hash: String, file: String, at repo: String) async throws -> FileDiff {
+    func getCommitDiff(hash: String, file: String, isStash: Bool = false, at repo: String) async throws -> FileDiff {
         let args: [String]
-        if hash.hasPrefix("stash@{") {
+        if isStash || hash.hasPrefix("stash@{") {
             args = ["diff", "\(hash)^1", hash, "--", file]
         } else {
             args = ["show", "--format=", hash, "--", file]
@@ -542,9 +664,9 @@ extension GitService {
     }
     
     @discardableResult
-    func fetch(at repo: String, remote: String? = nil, onOutput: (@Sendable (String) -> Void)? = nil, onError: (@Sendable (String) -> Void)? = nil) async throws -> GitResult {
+    func fetch(at repo: String, remote: String? = nil, onOutput: (@Sendable (String) -> Void)? = nil, onError: (@Sendable (String) -> Void)? = nil, cancellable: Bool = false) async throws -> GitResult {
         let args = remote.map { ["fetch", "--", $0] } ?? ["fetch"]
-        return try await run(args, at: repo, onOutput: onOutput, onError: onError)
+        return try await run(args, at: repo, onOutput: onOutput, onError: onError, cancellable: cancellable)
     }
     @discardableResult
     func checkout(branch: String, trackRemote: Bool = false, at repo: String) async throws -> GitResult {
@@ -693,39 +815,85 @@ extension GitService {
         return try await run(args, at: repo)
     }
     
-    func popStash(at repo: String,  id: String? = nil) async throws -> GitResult {
-        if let id {
-            return try await run(["stash", "pop", id], at: repo)
-        } else {
-            return try await run(["stash", "pop"], at: repo)
+    func popStash(at repo: String, commit: String? = nil) async throws -> GitResult {
+        guard let commit else { return try await run(["stash", "pop"], at: repo) }
+        let applied = try await applyStash(at: repo, commit: commit)
+        if !applied.isSuccess {
+            let failure = GitFailure(applied)
+            throw GitFailure(applied, message: "The stash was kept. \(failure.message)")
+        }
+
+        do {
+            let dropped = try await dropStash(at: repo, commit: commit)
+            try dropped.checkSuccess()
+            return applied
+        } catch {
+            let failure = GitFailure(error)
+            throw GitFailure("The changes were applied. Git couldn’t remove the saved stash entry. \(failure.message)", result: failure.result)
         }
     }
-    
-    func applyStash(at repo: String,  id: String? = nil) async throws -> GitResult {
-        if let id {
-            return try await run(["stash", "apply", id], at: repo)
-        } else {
-            return try await run(["stash", "apply"], at: repo)
+
+    func applyStash(at repo: String, commit: String? = nil) async throws -> GitResult {
+        var args = ["stash", "apply"]
+        if let commit {
+            _ = try await stashSelector(for: commit, at: repo)
+            args += ["--", commit]
         }
+        return try await run(args, at: repo)
     }
-    
-    func dropStash(at repo: String, id: String? = nil) async throws -> GitResult {
-        if let id {
-            print(id)
-            return try await run(["stash", "drop", id], at: repo)
-        } else {
-            return try await run(["stash", "drop"], at: repo)
+
+    func dropStash(at repo: String, commit: String? = nil) async throws -> GitResult {
+        var args = ["stash", "drop"]
+        if let commit {
+            let selector = try await stashSelector(for: commit, at: repo)
+            // The stash reflog can change independently of the app.
+            let current = try await run(["rev-parse", "--verify", "--end-of-options", selector], at: repo)
+            guard current.isSuccess, current.output == commit else {
+                throw GitFailure("The stash list changed. Refresh Stashes and select the entry again.")
+            }
+            args += ["--", selector]
+        }
+        return try await run(args, at: repo)
+    }
+
+    private func stashSelector(for commit: String, at repo: String) async throws -> String {
+        let matches = try await stashEntries(at: repo).filter { $0.commit == commit }
+        guard !matches.isEmpty else {
+            throw GitFailure("The selected stash is no longer in the list. Refresh Stashes and select it again.")
+        }
+        guard matches.count == 1, let match = matches.first else {
+            throw GitFailure("More than one stash entry has this commit. Git couldn’t identify which copy you selected.")
+        }
+        return match.selector
+    }
+
+    private func stashEntries(at repo: String) async throws -> [(commit: String, selector: String, subject: String)] {
+        let result = try await run(["stash", "list", "--format=%H%x09%gd%x09%gs"], at: repo)
+        try result.checkSuccess()
+        return result.output.split(separator: "\n").compactMap { line in
+            let fields = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+            guard fields.count == 3 else { return nil }
+            return (String(fields[0]), String(fields[1]), String(fields[2]))
         }
     }
 
     func showStashList(at repo: String) async throws -> [GitStash] {
-        let result = try await run(["stash", "list"], at: repo)
-        try result.checkSuccess()
-        
-        let results = result.output
-            .split(separator: "\n")
-            .compactMap { parseStash(String($0)) }
-        return results
+        let entries = try await stashEntries(at: repo)
+        var appearances: [String: Int] = [:]
+        return entries.reversed().map { entry in
+            let occurrence = appearances[entry.commit, default: 0]
+            appearances[entry.commit] = occurrence + 1
+            let id = occurrence == 0 ? entry.commit : "\(entry.commit):\(occurrence)"
+            let fields = entry.subject.firstMatch(of: /^(WIP on|On) (.+?):\s*(.*)$/)
+            return GitStash(
+                id: id,
+                commit: entry.commit,
+                selector: entry.selector,
+                type: fields.map { String($0.1) } ?? "Stash",
+                branch: fields.map { String($0.2) } ?? "",
+                message: fields.map { String($0.3) } ?? entry.subject
+            )
+        }.reversed()
     }
 
     func latestStashCommit(at repo: String) async throws -> String? {
@@ -734,32 +902,6 @@ extension GitService {
         return result.output.isEmpty ? nil : result.output
     }
 
-    private func parseStash(_ line: String) -> GitStash? {
-        let pattern = #"^(stash@\{\d+\}):\s+(WIP on|On)\s+(.+?):\s*(.*)$"#
-
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(
-                  in: line,
-                  range: NSRange(line.startIndex..., in: line)
-              ) else {
-            return nil
-        }
-
-        func value(at index: Int) -> String {
-            guard let range = Range(match.range(at: index), in: line) else {
-                return ""
-            }
-            return String(line[range])
-        }
-
-        return GitStash(
-            id: value(at: 1),
-            type: value(at: 2),
-            branch: value(at: 3),
-            message: value(at: 4)
-        )
-    }
-    
     // MARK: - Tags
     
     @discardableResult
@@ -896,6 +1038,16 @@ extension GitService {
     func revert(commit: String, at repo: String) async throws -> GitResult {
         try await run(["revert", "--no-edit", commit], at: repo)
     }
+
+    func finishRevert(abort: Bool, at repo: String) async throws -> GitResult {
+        try await run(["revert", abort ? "--abort" : "--continue"], at: repo)
+    }
+
+    func gitDirectory(at repo: String) async throws -> URL {
+        let result = try await run(["rev-parse", "--absolute-git-dir"], at: repo)
+        try result.checkSuccess()
+        return URL(fileURLWithPath: result.output, isDirectory: true)
+    }
     
     @discardableResult
     func reset(commit: String, hard: Bool = false, at repo: String) async throws -> GitResult {
@@ -925,12 +1077,33 @@ extension GitService {
         return try await run(["clean", "-df"], at: repo)
     }
 
-    func discardAllChangesForBranchSwitch(at repo: String) async throws -> GitResult {
-        let resetResult = try await run(["reset", "--hard", "HEAD"], at: repo)
-        guard resetResult.isSuccess else { return resetResult }
-        return try await run(["clean", "-df"], at: repo)
+    func switchBranch(
+        _ branch: String, trackRemote: Bool, discardingChanges: Bool, at repo: String
+    ) async throws -> GitResult {
+        var args = ["switch", "--no-guess", "--no-overwrite-ignore"]
+        if trackRemote { args.append("--track") }
+        if discardingChanges { args.append("--discard-changes") }
+        args += ["--", branch]
+
+        let untracked = discardingChanges
+            ? try await status(at: repo).filter { $0.status == "Untracked" && !$0.path.hasSuffix("/") }
+            : []
+        let result = try await run(args, at: repo)
+        try result.checkSuccess()
+        if !untracked.isEmpty {
+            do {
+                let remaining = Set(try await status(at: repo).filter { $0.status == "Untracked" }.map(\.path))
+                for file in untracked where remaining.contains(file.path) {
+                    try await discardUntrackedFile(file.path, at: repo).checkSuccess()
+                }
+            } catch {
+                let failure = GitFailure(error)
+                throw GitFailure("The branch switched, but Git couldn’t discard every untracked file. \(failure.message)", result: failure.result)
+            }
+        }
+        return result
     }
-    
+
     @discardableResult
     func discardChange(for file: ChangedFile, at repo: String) async throws -> GitResult {
         if file.status == "Untracked" {

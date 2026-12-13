@@ -250,6 +250,8 @@ extension Commit {
 
 struct GitStash: Identifiable, Hashable {
     let id: String
+    let commit: String
+    let selector: String
     let type: String
     let branch: String
     let message: String

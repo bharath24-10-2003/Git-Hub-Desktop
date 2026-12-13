@@ -9,6 +9,7 @@ import SwiftUI
 
 struct CommitDiffDetailView: View {
     let hash: String
+    var isStash = false
     let repo: Repo
     let viewModel: MainViewModel
 
@@ -160,7 +161,7 @@ struct CommitDiffDetailView: View {
         defer { isLoadingFiles = false }
 
         do {
-            let files = try await viewModel.getCommitFiles(hash: hash, at: repo)
+            let files = try await viewModel.getCommitFiles(hash: hash, isStash: isStash, at: repo)
             try Task.checkCancellation()
             changedFiles = files
             if !files.contains(where: { $0.id == selectedFileID }) { selectedFileID = files.first?.id }
@@ -178,7 +179,7 @@ struct CommitDiffDetailView: View {
         guard let file else { return }
 
         do {
-            let diff = try await viewModel.loadCommitDiff(hash: hash, file: file.path, at: repo)
+            let diff = try await viewModel.loadCommitDiff(hash: hash, file: file.path, isStash: isStash, at: repo)
             guard !Task.isCancelled, selectedFileID == file.id else { return }
 
             let previewURL: URL?
