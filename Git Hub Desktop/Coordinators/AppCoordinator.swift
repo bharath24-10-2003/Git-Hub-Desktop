@@ -124,13 +124,14 @@ final class AppCoordinator {
     }
 
     func reloadLocalRepository() {
+        Task { await reloadLocalRepositoryData() }
+    }
+
+    func reloadLocalRepositoryData() async {
         guard canReloadLocalRepository, let repo = viewModel.selectedRepo else { return }
         reloadingLocalRepository = true
-        Task {
-            defer { reloadingLocalRepository = false }
-            guard viewModel.selectedRepo?.id == repo.id else { return }
-            await viewModel.loadRepositoryData(for: repo)
-        }
+        defer { reloadingLocalRepository = false }
+        await viewModel.loadRepositoryData(for: repo)
     }
 
     func sync(_ operation: RepositorySyncOperation) {

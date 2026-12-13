@@ -65,6 +65,7 @@ struct GitHubRepositoryRulesView: View {
                 switch section {
                 case .rulesets:
                     RepositoryRulesetList(repository: repository, service: service, recentlySaved: recentlySaved,
+                                          canReload: canReload, onReload: clearRulesetNotice,
                                           onEdit: details.canEditGeneralSettings ? { editor = .edit($0.id) } : nil)
                 case .branchRules:
                     branchContent
@@ -121,17 +122,19 @@ struct GitHubRepositoryRulesView: View {
     }
 
     private func reload() {
-        if section == .rulesets {
-            recentlySaved = nil
-            saveMessage = nil
-        }
+        if section == .rulesets { clearRulesetNotice() }
         refreshID = UUID()
+    }
+
+    private func clearRulesetNotice() {
+        recentlySaved = nil
+        saveMessage = nil
     }
 
     @ViewBuilder
     private var branchContent: some View {
         if let branch = branches.selected {
-            RepositoryBranchRules(branch: branch.name, repository: repository, service: service)
+            RepositoryBranchRules(branch: branch.name, repository: repository, service: service, canReload: canReload)
                 .id(branch.name)
         } else if let error = branches.defaultBranchError {
             RepositoryRulesError(title: "Couldn’t Load the Default Branch", message: error) { refreshID = UUID() }
@@ -148,10 +151,13 @@ private struct RepositoryRulesetList: View {
     let repository: GitHubRepositorySummary
     let service: GitHubRepositoryService
     let recentlySaved: GitHubRepositoryService.Ruleset?
+    let canReload: Bool
+    let onReload: () -> Void
     let onEdit: ((GitHubRepositoryService.Ruleset) -> Void)?
 
     @State private var result: Result<[GitHubRepositoryService.Ruleset], Error>?
     @State private var retryID = UUID()
+    @State private var loading = false
 
     var body: some View {
         Group {
@@ -180,16 +186,27 @@ private struct RepositoryRulesetList: View {
                     .padding(.vertical, 12)
                 }
                 .accessibilityLabel("Repository Rulesets")
+                .pullToReload(enabled: canReload && !loading) {
+                    guard canReload, !loading else { return }
+                    onReload()
+                    await load()
+                }
             }
         }
         .task(id: retryID) {
             result = nil
-            do {
-                let rulesets = try await service.rulesets(for: repository)
-                if !Task.isCancelled { result = .success(rulesets) }
-            } catch {
-                if !Task.isCancelled { result = .failure(error) }
-            }
+            await load()
+        }
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        do {
+            let rulesets = try await service.rulesets(for: repository)
+            if !Task.isCancelled { result = .success(rulesets) }
+        } catch {
+            if !Task.isCancelled { result = .failure(error) }
         }
     }
 
@@ -337,9 +354,11 @@ private struct RepositoryBranchRules: View {
     let branch: String
     let repository: GitHubRepositorySummary
     let service: GitHubRepositoryService
+    let canReload: Bool
 
     @State private var result: Result<[Rule], Error>?
     @State private var retryID = UUID()
+    @State private var loading = false
 
     var body: some View {
         Group {
@@ -379,16 +398,26 @@ private struct RepositoryBranchRules: View {
                     }
                     .padding(.vertical, 12)
                 }
+                .pullToReload(enabled: canReload && !loading) {
+                    guard canReload, !loading else { return }
+                    await load()
+                }
             }
         }
         .task(id: retryID) {
             result = nil
-            do {
-                let rules = try await service.activeRules(for: branch, in: repository)
-                if !Task.isCancelled { result = .success(rules) }
-            } catch {
-                if !Task.isCancelled { result = .failure(error) }
-            }
+            await load()
+        }
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        do {
+            let rules = try await service.activeRules(for: branch, in: repository)
+            if !Task.isCancelled { result = .success(rules) }
+        } catch {
+            if !Task.isCancelled { result = .failure(error) }
         }
     }
 }

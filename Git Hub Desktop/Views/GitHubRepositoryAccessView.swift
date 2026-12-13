@@ -20,13 +20,14 @@ struct GitHubRepositoryAccessView: View {
     @State private var invitations: Result<[Invitation], Error>?
     @State private var account: Result<String, Error>?
     @State private var refreshID = UUID()
+    @State private var reloadingAccess = false
     @State private var showingInvitation = false
     @State private var accessAction: RepositoryAccessAction?
     @State private var notice: String?
 
     private var repository: GitHubRepositorySummary { details.summary }
     private var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var canReload: Bool { !isSaving && !showingInvitation && accessAction == nil && collaborators != nil && invitations != nil }
+    private var canReload: Bool { !reloadingAccess && !isSaving && !showingInvitation && accessAction == nil && collaborators != nil && invitations != nil }
     private var managementAccount: String? { details.canEditGeneralSettings ? try? account?.get() : nil }
     private var managementError: Error? {
         guard details.canEditGeneralSettings else { return nil }
@@ -142,16 +143,7 @@ struct GitHubRepositoryAccessView: View {
         .disabled(isSaving)
         .reloadCommand(enabled: canReload, action: reload)
         .onChange(of: section) { query = "" }
-        .task(id: refreshID) { await load($collaborators) { try await service.collaborators(for: repository) } }
-        .task(id: refreshID) { await load($invitations) { try await service.pendingInvitations(for: repository) } }
-        .task(id: refreshID) {
-            guard details.canEditGeneralSettings else { return }
-            await load($account) { try await service.accountLogin() }
-        }
-        .task(id: refreshID) {
-            guard details.canEditGeneralSettings, details.ownerKind == .organization else { return }
-            await load($directCollaborators) { try await service.collaborators(for: repository, directOnly: true) }
-        }
+        .task(id: refreshID) { await loadAccess() }
         .sheet(isPresented: $showingInvitation) {
             if let ownerKind = details.ownerKind {
                 RepositoryInvitationForm(
@@ -248,6 +240,7 @@ struct GitHubRepositoryAccessView: View {
                 }
                 .listStyle(.inset)
                 .accessibilityLabel(listTitle)
+                .pullToReload(enabled: canReload, action: reloadAccess)
             }
         }
     }
@@ -268,8 +261,31 @@ struct GitHubRepositoryAccessView: View {
 
     private func reload() { refreshID = UUID() }
 
-    private func load<Value>(_ state: Binding<Result<Value, Error>?>, fetch: () async throws -> Value) async {
-        state.wrappedValue = nil
+    private func reloadAccess() async {
+        guard canReload else { return }
+        await loadAccess(keepingRows: true)
+    }
+
+    private func loadAccess(keepingRows: Bool = false) async {
+        reloadingAccess = true
+        defer { reloadingAccess = false }
+        async let memberLoad: Void = load($collaborators, keepingRows: keepingRows) { try await service.collaborators(for: repository) }
+        async let invitationLoad: Void = load($invitations, keepingRows: keepingRows) { try await service.pendingInvitations(for: repository) }
+        async let managementLoad: Void = loadManagementAccess(keepingRows: keepingRows)
+        _ = await (memberLoad, invitationLoad, managementLoad)
+    }
+
+    private func loadManagementAccess(keepingRows: Bool) async {
+        guard details.canEditGeneralSettings else { return }
+        async let accountLoad: Void = load($account, keepingRows: keepingRows) { try await service.accountLogin() }
+        if details.ownerKind == .organization {
+            await load($directCollaborators, keepingRows: keepingRows) { try await service.collaborators(for: repository, directOnly: true) }
+        }
+        await accountLoad
+    }
+
+    private func load<Value>(_ state: Binding<Result<Value, Error>?>, keepingRows: Bool, fetch: () async throws -> Value) async {
+        if !keepingRows { state.wrappedValue = nil }
         do {
             let items = try await fetch()
             if !Task.isCancelled { state.wrappedValue = .success(items) }

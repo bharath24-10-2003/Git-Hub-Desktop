@@ -21,13 +21,26 @@ struct GitHubRepositoryLoadError: View {
 
 struct GitHubRepositoryResourceView<Value, Content: View>: View {
     let title: String
+    var allowsPullToReload = false
     let load: () async throws -> Value
     @ViewBuilder let content: (Value) -> Content
 
     @State private var result: Result<Value, Error>?
     @State private var request = UUID()
+    @State private var reloading = false
 
     var body: some View {
+        Group {
+            if allowsPullToReload {
+                resource.pullToReload(enabled: !reloading) { await reload() }
+            } else {
+                resource
+            }
+        }
+        .task(id: request) { await fetch() }
+    }
+
+    private var resource: some View {
         Group {
             switch result {
             case nil: ProgressView("Loading \(title)…").controlSize(.small).padding(16)
@@ -36,14 +49,22 @@ struct GitHubRepositoryResourceView<Value, Content: View>: View {
                 GitHubRepositoryLoadError(title: "Couldn’t Load \(title.capitalized)", error: error) { request = UUID() }
             }
         }
-        .task(id: request) {
-            result = nil
-            do {
-                let value = try await load()
-                if !Task.isCancelled { result = .success(value) }
-            } catch {
-                if !Task.isCancelled { result = .failure(error) }
-            }
+    }
+
+    private func reload() async {
+        guard !reloading else { return }
+        await fetch(keepingContent: true)
+    }
+
+    private func fetch(keepingContent: Bool = false) async {
+        reloading = true
+        defer { reloading = false }
+        if !keepingContent { result = nil }
+        do {
+            let value = try await load()
+            if !Task.isCancelled { result = .success(value) }
+        } catch {
+            if !Task.isCancelled { result = .failure(error) }
         }
     }
 }
@@ -77,6 +98,10 @@ struct GitHubRepositoryPagedRows<Item: Identifiable & Sendable, Row: View>: View
                     List(items) { item in row(item).padding(.vertical, 5) }
                         .listStyle(.inset)
                         .accessibilityLabel(title.capitalized)
+                        .pullToReload(enabled: !loading) {
+                            guard !loading else { return }
+                            await loadPage(after: nil)
+                        }
                     if loading || next != nil || error != nil {
                         Divider()
                         HStack(spacing: 10) {
@@ -101,21 +126,23 @@ struct GitHubRepositoryPagedRows<Item: Identifiable & Sendable, Row: View>: View
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: request) {
-            loading = true
-            error = nil
-            do {
-                let page = try await load(requestedCursor)
-                guard !Task.isCancelled else { return }
-                var seen = Set(items.map(\.id))
-                items += page.items.filter { seen.insert($0.id).inserted }
-                next = page.next
-                loading = false
-            } catch {
-                guard !Task.isCancelled else { return }
-                self.error = error
-                loading = false
-            }
+        .task(id: request) { await loadPage(after: requestedCursor) }
+    }
+
+    private func loadPage(after cursor: GitHubRepositoryService.Cursor?) async {
+        loading = true
+        defer { loading = false }
+        error = nil
+        requestedCursor = cursor
+        do {
+            let page = try await load(cursor)
+            guard !Task.isCancelled else { return }
+            if cursor == nil { items = [] }
+            var seen = Set(items.map(\.id))
+            items += page.items.filter { seen.insert($0.id).inserted }
+            next = page.next
+        } catch {
+            if !Task.isCancelled { self.error = error }
         }
     }
 }

@@ -23,7 +23,6 @@ struct CommitDiffDetailView: View {
     @State private var isLoadingFiles = true
     @State private var fileLoadError: String?
     @State private var diffState = DiffState.pending
-    @State private var reloadID = UUID()
     @FocusState private var isListFocused: Bool
 
     private var selectedFile: ChangedFile? {
@@ -53,7 +52,7 @@ struct CommitDiffDetailView: View {
                 .allowsHitTesting(false)
         }
         .reloadCommand(enabled: !isLoadingFiles, action: reload)
-        .task(id: reloadID) { await loadFiles() }
+        .task { await loadFiles() }
         .task(id: isLoadingFiles ? nil : selectedFileID) { [file = isLoadingFiles ? nil : selectedFile] in
             await loadDiff(for: file)
         }
@@ -82,6 +81,7 @@ struct CommitDiffDetailView: View {
             .scrollContentBackground(.hidden)
             .focused($isListFocused)
             .accessibilityLabel("Changed Files")
+            .pullToReload(enabled: !isLoadingFiles, action: reloadFiles)
         }
         .background(Color(nsColor: .controlBackgroundColor))
     }
@@ -150,9 +150,12 @@ struct CommitDiffDetailView: View {
     }
 
     private func reload() {
+        Task { await reloadFiles() }
+    }
+
+    private func reloadFiles() async {
         guard !isLoadingFiles else { return }
-        isLoadingFiles = true
-        reloadID = UUID()
+        await loadFiles()
     }
 
     private func loadFiles() async {

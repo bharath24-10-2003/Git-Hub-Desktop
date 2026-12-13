@@ -167,6 +167,7 @@ struct GitHubReleasesView: View {
                 }
             }
             .listStyle(.inset)
+            .pullToReload(enabled: canReload, action: reloadReleases)
         }
     }
 
@@ -363,12 +364,14 @@ struct GitHubReleasesView: View {
     }
 
     private func reload() {
+        Task { await reloadReleases() }
+    }
+
+    private func reloadReleases() async {
         guard canReload else { return }
-        Task {
-            let previous = selectedTag
-            await loadReleases()
-            if let previous, previous == selectedTag { await loadDetails(for: previous) }
-        }
+        let previous = selectedTag
+        await loadReleases()
+        if let previous, previous == selectedTag { await loadDetails(for: previous) }
     }
 
     private func loadReleases(selecting tagToSelect: String? = nil) async {

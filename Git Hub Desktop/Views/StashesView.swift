@@ -77,6 +77,7 @@ struct StashesView: View {
                             .padding()
                         }
                     }
+                    .pullToReload(enabled: coordinator.canReloadLocalRepository && selectedStash == nil, action: coordinator.reloadLocalRepositoryData)
                     .padding(.bottom, 14)
                 } else {
                     NoStashView()

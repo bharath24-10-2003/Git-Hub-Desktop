@@ -34,6 +34,7 @@ struct HistoryView: View {
                         .padding()
                     }
                 }
+                .pullToReload(enabled: coordinator.canReloadLocalRepository && selectedCommit == nil, action: coordinator.reloadLocalRepositoryData)
                 .padding(.bottom, 14)
             }
             .reloadCommand(enabled: coordinator.canReloadLocalRepository && selectedCommit == nil, action: coordinator.reloadLocalRepository)

@@ -252,6 +252,7 @@ struct BranchesView: View {
                         .opacity(0.2)
                 }
             }
+            .pullToReload(enabled: coordinator.canReloadLocalRepository, action: coordinator.reloadLocalRepositoryData)
         }
     }
 }

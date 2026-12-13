@@ -62,6 +62,7 @@ struct GitHubNotificationsView: View {
                 }
                 .listStyle(.inset)
                 .accessibilityLabel("GitHub Notifications")
+                .pullToReload(enabled: canReload, action: reloadVisibleThreads)
                 .contextMenu(forSelectionType: String.self) { ids in
                     if let thread = visible.first(where: { ids.contains($0.id) }) {
                         Link(thread.subjectURL == nil ? "Open GitHub Inbox" : "Open Item on GitHub", destination: thread.subjectURL ?? Self.inboxURL)
@@ -296,17 +297,22 @@ struct GitHubNotificationsView: View {
 
     private func refresh() { revision = UUID() }
 
-    private func load(_ request: Request, page: Int, replacing: Bool) async {
+    private func reloadVisibleThreads() async {
+        guard canReload else { return }
+        await load(request, page: 1, replacing: true, keepingRows: true)
+    }
+
+    private func load(_ request: Request, page: Int, replacing: Bool, keepingRows: Bool = false) async {
         guard request == self.request, replacing || !loading && updating == nil else { return }
         loading = true
         loadError = nil
-        if replacing {
+        if replacing && !keepingRows {
             threads = []
             selection = nil
             nextPage = nil
             actionError = nil
         }
-        defer { if !Task.isCancelled, request == self.request { loading = false } }
+        defer { if request == self.request, keepingRows || !Task.isCancelled { loading = false } }
 
         do {
             let login = try await service.accountLogin()
@@ -324,9 +330,14 @@ struct GitHubNotificationsView: View {
             let result = try await service.notifications(scope: request.scope, repository: request.repository, page: page)
             guard !Task.isCancelled, request == self.request else { return }
             account = login
+            if replacing && keepingRows {
+                threads = []
+                actionError = nil
+            }
             var seen = Set(threads.map(\.id))
             threads += result.threads.filter { seen.insert($0.id).inserted }
             threads.sort { $0.updatedAt > $1.updatedAt }
+            if replacing && keepingRows && !threads.contains(where: { $0.id == selection }) { selection = nil }
             nextPage = result.nextPage
 
             if request.repository == nil {

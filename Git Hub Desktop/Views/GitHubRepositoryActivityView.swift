@@ -107,7 +107,7 @@ struct GitHubRepositoryActivityView: View {
     }
 
     private var contributors: some View {
-        GitHubRepositoryResourceView(title: "contributors") {
+        GitHubRepositoryResourceView(title: "contributors", allowsPullToReload: true) {
             let result = try await service.contributors(for: repository)
             if case .preparing = result {
                 try await Task.sleep(for: .seconds(2))
@@ -154,20 +154,26 @@ private struct GitHubRepositoryTrafficView: View {
     let repository: GitHubRepositorySummary
     let service: GitHubRepositoryService
 
+    @State private var views: Result<GitHubRepositoryTraffic, Error>?
+    @State private var clones: Result<GitHubRepositoryTraffic, Error>?
+    @State private var referrers: Result<[GitHubRepositoryReferral], Error>?
+    @State private var popularPaths: Result<[GitHubRepositoryPopularPath], Error>?
+    @State private var loading = false
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Last 14 Days").appFont(.title3, weight: .semibold).accessibilityAddTraits(.isHeader)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 310), spacing: 12, alignment: .top)], alignment: .leading, spacing: 12) {
-                    metric(.views, title: "Views", uniqueLabel: "Unique visitors", tint: .blue)
-                    metric(.clones, title: "Clones", uniqueLabel: "Unique cloners", tint: .teal)
+                    metric(views, title: "Views", uniqueLabel: "Unique visitors", tint: .blue)
+                    metric(clones, title: "Clones", uniqueLabel: "Unique cloners", tint: .teal)
                     GroupBox("Top Referrers") {
-                        GitHubRepositoryResourceView(title: "referrers", load: { try await service.trafficReferrers(for: repository) }) { rows in
+                        trafficResult(referrers, title: "Referrers") { rows in
                             ranking(rows.map { ($0.referrer, $0.count, $0.uniques) }, empty: "No referrers recorded.")
                         }
                     }
                     GroupBox("Popular Pages") {
-                        GitHubRepositoryResourceView(title: "popular pages", load: { try await service.trafficPaths(for: repository) }) { rows in
+                        trafficResult(popularPaths, title: "Popular Pages") { rows in
                             ranking(rows.map { ($0.path, $0.count, $0.uniques) }, empty: "No popular pages recorded.")
                         }
                     }
@@ -175,11 +181,45 @@ private struct GitHubRepositoryTrafficView: View {
             }
             .padding(16)
         }
+        .pullToReload(enabled: !loading, action: loadTraffic)
+        .task { await loadTraffic() }
     }
 
-    private func metric(_ metric: GitHubRepositoryTraffic.Metric, title: String, uniqueLabel: String, tint: Color) -> some View {
+    private func loadTraffic() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        async let viewLoad: Void = load($views) { try await service.traffic(.views, for: repository) }
+        async let cloneLoad: Void = load($clones) { try await service.traffic(.clones, for: repository) }
+        async let referrerLoad: Void = load($referrers) { try await service.trafficReferrers(for: repository) }
+        async let pathLoad: Void = load($popularPaths) { try await service.trafficPaths(for: repository) }
+        _ = await (viewLoad, cloneLoad, referrerLoad, pathLoad)
+    }
+
+    private func load<Value>(_ result: Binding<Result<Value, Error>?>, fetch: () async throws -> Value) async {
+        do {
+            let value = try await fetch()
+            if !Task.isCancelled { result.wrappedValue = .success(value) }
+        } catch {
+            if !Task.isCancelled { result.wrappedValue = .failure(error) }
+        }
+    }
+
+    @ViewBuilder
+    private func trafficResult<Value, Content: View>(
+        _ result: Result<Value, Error>?, title: String, @ViewBuilder content: (Value) -> Content
+    ) -> some View {
+        switch result {
+        case nil: ProgressView("Loading \(title.lowercased())…").controlSize(.small).padding(16)
+        case .success(let value): content(value)
+        case .failure(let error):
+            GitHubRepositoryLoadError(title: "Couldn’t Load \(title)", error: error) { Task { await loadTraffic() } }
+        }
+    }
+
+    private func metric(_ result: Result<GitHubRepositoryTraffic, Error>?, title: String, uniqueLabel: String, tint: Color) -> some View {
         GroupBox(title) {
-            GitHubRepositoryResourceView(title: title.lowercased(), load: { try await service.traffic(metric, for: repository) }) { values in
+            trafficResult(result, title: title) { values in
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         Text(values.count.formatted()).appFont(.title2, weight: .semibold).monospacedDigit()

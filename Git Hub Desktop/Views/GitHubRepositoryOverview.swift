@@ -94,10 +94,7 @@ struct GitHubRepositoryOverview: View {
         .buttonBorderShape(.capsule)
         .onChange(of: tab) { if tab.usesBranches { openedBranchTabs.insert(tab) } }
         .task(id: detailsAttempt) {
-            if details.value == nil || reloadingOverview {
-                await load($details, showLoading: details.value == nil) { try await service.details(for: repository) }
-                if !Task.isCancelled { reloadingOverview = false }
-            }
+            if details.value == nil { await load($details) { try await service.details(for: repository) } }
         }
         .task(id: readmeAttempt) { await load($readme) { try await service.readme(for: repository) } }
         .task(id: releaseAttempt) { await load($release) { try await service.latestRelease(for: repository) } }
@@ -158,16 +155,23 @@ struct GitHubRepositoryOverview: View {
                     .padding(20)
                 }
             }
+            .pullToReload(enabled: canReloadOverview, action: reloadOverviewData)
         }
         .reloadCommand(enabled: canReloadOverview, action: reloadOverview)
     }
 
     private func reloadOverview() {
+        Task { await reloadOverviewData() }
+    }
+
+    private func reloadOverviewData() async {
         guard canReloadOverview else { return }
         reloadingOverview = true
-        detailsAttempt = UUID()
-        readmeAttempt = UUID()
-        releaseAttempt = UUID()
+        defer { reloadingOverview = false }
+        async let detailsLoad: Void = load($details, showLoading: false) { try await service.details(for: repository) }
+        async let readmeLoad: Void = load($readme, showLoading: false) { try await service.readme(for: repository) }
+        async let releaseLoad: Void = load($release, showLoading: false) { try await service.latestRelease(for: repository) }
+        _ = await (detailsLoad, readmeLoad, releaseLoad)
     }
 
     @ViewBuilder
@@ -230,11 +234,16 @@ struct GitHubRepositoryOverview: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .pullToReload(enabled: canReload && branches.selected != nil, action: reloadBranchData)
             .reloadCommand(enabled: canReload, action: reloadBranch)
             .task(id: branchAttempt) { await branches.loadDefaultBranch() }
         }
 
         private func reloadBranch() {
+            Task { await reloadBranchData() }
+        }
+
+        private func reloadBranchData() async {
             guard canReload else { return }
             reloadError = nil
             branches.options = nil
@@ -244,20 +253,18 @@ struct GitHubRepositoryOverview: View {
             }
 
             reloadingBranch = true
-            Task {
-                defer { reloadingBranch = false }
-                do {
-                    let updated = try await GitHubRepositoryService().branch(named: previous.name, in: branches.repository)
-                    guard branches.selected == previous else { return }
-                    if let updated {
-                        branches.selected = updated
-                        reloadID = UUID()
-                    } else {
-                        reloadError = "GitHub couldn’t find \(previous.name). Choose another branch to continue."
-                    }
-                } catch {
-                    if branches.selected == previous { reloadError = error.localizedDescription }
+            defer { reloadingBranch = false }
+            do {
+                let updated = try await GitHubRepositoryService().branch(named: previous.name, in: branches.repository)
+                guard !Task.isCancelled, branches.selected == previous else { return }
+                if let updated {
+                    branches.selected = updated
+                    reloadID = UUID()
+                } else {
+                    reloadError = "GitHub couldn’t find \(previous.name). Choose another branch to continue."
                 }
+            } catch {
+                if !Task.isCancelled, branches.selected == previous { reloadError = error.localizedDescription }
             }
         }
 

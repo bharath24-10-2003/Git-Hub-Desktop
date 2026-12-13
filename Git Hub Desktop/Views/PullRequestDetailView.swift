@@ -39,6 +39,8 @@ struct PullRequestDetailView: View {
     @State private var sheet: Editor?
     @State private var confirmation: Change?
 
+    private var canReload: Bool { !refreshing && !sending && sheet == nil && confirmation == nil }
+
     private enum Editor: Identifiable {
         case edit, review, reviewers
         case reply(GitHubPullRequestActivity)
@@ -92,6 +94,11 @@ struct PullRequestDetailView: View {
                     header(pr)
                     PullRequestSectionRule()
                     content(pr)
+                        .pullToReload(enabled: canReload) {
+                            guard canReload else { return }
+                            await refresh()
+                            if !Task.isCancelled { await onListChange() }
+                        }
                 }
                 .sheet(item: $sheet) {
                     editor($0, for: pr)

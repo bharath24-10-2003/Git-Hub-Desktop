@@ -189,6 +189,7 @@ struct GitHubPullRequestsView: View {
                 }
                 .listStyle(.inset)
                 .accessibilityLabel("Pull Requests")
+                .pullToReload(enabled: canReload, action: reloadPullRequests)
             }
 
             if cursor != nil || (loading && !items.isEmpty) {
@@ -250,9 +251,13 @@ struct GitHubPullRequestsView: View {
     private var canReload: Bool { !loading && !showingCreation && !creatingPullRequest }
 
     private func refreshCurrentView() {
+        Task { await reloadPullRequests() }
+    }
+
+    private func reloadPullRequests() async {
         guard canReload else { return }
         refreshID = UUID()
-        Task { await load(reset: true, preservingSelection: true) }
+        await load(reset: true, preservingSelection: true)
     }
 
     private func load(reset: Bool, preservingSelection: Bool = false) async {

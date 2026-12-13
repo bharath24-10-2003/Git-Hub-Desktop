@@ -58,6 +58,7 @@ struct GitHubRepositoriesView: View {
     @State private var searchResults: SearchResults?
     @State private var searchLoading = false
     @State private var searchError: GitHubRepositoryError?
+    @State private var failedSearchPage: Int?
 
     private let service = GitHubRepositoryService()
 
@@ -114,6 +115,7 @@ struct GitHubRepositoriesView: View {
             searchResults = nil
             searchLoading = false
             searchError = nil
+            failedSearchPage = nil
             if scope == .search { selection = nil }
         }
         .task(id: libraryAttempt) { await loadLibrary() }
@@ -216,6 +218,7 @@ struct GitHubRepositoriesView: View {
                 }
                 .listStyle(.inset)
                 .accessibilityLabel("GitHub Repositories")
+                .pullToReload(enabled: canReload, action: reloadVisibleRepositories)
                 .contextMenu(forSelectionType: Int64.self) { ids in
                     if let repository = displayedRows.first(where: { ids.contains($0.id) }) {
                         Button("View Repository", systemImage: "folder") { page = .overview(repository) }
@@ -467,7 +470,22 @@ struct GitHubRepositoriesView: View {
         if scope == .library {
             libraryAttempt = UUID()
         } else if let request = searchRequest {
-            startSearch(request.query, page: searchError == nil ? 1 : request.page)
+            startSearch(request.query, page: failedSearchPage ?? 1)
+        }
+    }
+
+    private func reloadVisibleRepositories() async {
+        guard canReload else { return }
+        if scope == .library {
+            let attempt = libraryAttempt
+            await loadLibrary()
+            if Task.isCancelled, attempt == libraryAttempt { libraryLoading = false }
+        } else if let request = searchRequest {
+            let page = failedSearchPage ?? 1
+            searchLoading = true
+            searchError = nil
+            failedSearchPage = nil
+            await loadSearch(request, page: page)
         }
     }
 
@@ -497,6 +515,7 @@ struct GitHubRepositoriesView: View {
             selection = nil
         }
         searchError = nil
+        failedSearchPage = nil
         searchLoading = true
         searchRequest = SearchRequest(query: query, page: page)
     }
@@ -521,25 +540,28 @@ struct GitHubRepositoriesView: View {
         }
     }
 
-    private func loadSearch(_ request: SearchRequest) async {
-        defer { if searchRequest == request && !Task.isCancelled { searchLoading = false } }
+    private func loadSearch(_ request: SearchRequest, page requestedPage: Int? = nil) async {
+        let pageNumber = requestedPage ?? request.page
+        defer { if searchRequest == request, requestedPage != nil || !Task.isCancelled { searchLoading = false } }
         do {
-            let page = try await service.search(request.query, page: request.page)
+            let page = try await service.search(request.query, page: pageNumber)
             guard searchRequest == request, !Task.isCancelled else { return }
-            let prior = request.page == 1 ? [] : searchResults?.repositories ?? []
+            let prior = pageNumber == 1 ? [] : searchResults?.repositories ?? []
             var seen = deletedRepositoryIDs.union(prior.map(\.id))
             let combined = prior + page.repositories.filter { seen.insert($0.id).inserted }
             searchResults = SearchResults(
                 repositories: combined,
                 totalCount: page.totalCount,
-                incomplete: page.incomplete || (request.page > 1 && searchResults?.incomplete == true),
-                nextPage: page.nextPage(after: request.page)
+                incomplete: page.incomplete || (pageNumber > 1 && searchResults?.incomplete == true),
+                nextPage: page.nextPage(after: pageNumber)
             )
+            if !combined.contains(where: { $0.id == selection }) { selection = nil }
         } catch {
             guard searchRequest == request, !Task.isCancelled else { return }
             let problem = error as? GitHubRepositoryError ?? .requestFailed(error.localizedDescription)
             if problem.needsSettings { searchResults = nil }
             searchError = problem
+            failedSearchPage = pageNumber
         }
     }
 }

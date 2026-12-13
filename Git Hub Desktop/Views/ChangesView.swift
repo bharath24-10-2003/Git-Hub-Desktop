@@ -392,6 +392,7 @@ struct ChangesView: View {
                     .scrollContentBackground(.hidden)
                     .focused($isListFocused)
                     .accessibilityLabel("Changed Files")
+                    .pullToReload(enabled: coordinator.canReloadLocalRepository, action: coordinator.reloadLocalRepositoryData)
                     .frame(minWidth: 350, maxWidth: 500)
                     .frame(maxHeight: .infinity)
                     

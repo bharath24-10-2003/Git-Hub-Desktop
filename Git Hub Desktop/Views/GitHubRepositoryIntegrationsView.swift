@@ -118,7 +118,7 @@ struct GitHubRepositoryIntegrationsView: View {
     }
 
     private var webhooks: some View {
-        GitHubRepositoryResourceView(title: "webhooks", load: { try await service.webhooks(for: repository) }) { hooks in
+        GitHubRepositoryResourceView(title: "webhooks", allowsPullToReload: true, load: { try await service.webhooks(for: repository) }) { hooks in
             if hooks.isEmpty {
                 ContentUnavailableView("No Webhooks", systemImage: "point.3.connected.trianglepath.dotted",
                                        description: Text("Add a webhook to send repository events to an HTTPS endpoint."))
@@ -146,7 +146,7 @@ struct GitHubRepositoryIntegrationsView: View {
     }
 
     private var deployKeys: some View {
-        GitHubRepositoryResourceView(title: "deploy keys", load: { try await service.deployKeys(for: repository) }) { keys in
+        GitHubRepositoryResourceView(title: "deploy keys", allowsPullToReload: true, load: { try await service.deployKeys(for: repository) }) { keys in
             if keys.isEmpty {
                 ContentUnavailableView("No Deploy Keys", systemImage: "key",
                                        description: Text("Add an SSH public key to give a deployment access to this repository."))
@@ -169,7 +169,7 @@ struct GitHubRepositoryIntegrationsView: View {
     }
 
     private var apps: some View {
-        GitHubRepositoryResourceView(title: "GitHub Apps", load: { try await service.appInstallations(for: details) }) { result in
+        GitHubRepositoryResourceView(title: "GitHub Apps", allowsPullToReload: true, load: { try await service.appInstallations(for: details) }) { result in
             if let result {
                 if result.installations.isEmpty {
                     ContentUnavailableView(result.incomplete ? "App Access Couldn’t Be Verified" : "No GitHub Apps Visible",
