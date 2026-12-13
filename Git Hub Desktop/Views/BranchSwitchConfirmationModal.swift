@@ -6,49 +6,54 @@ struct BranchSwitchConfirmationModal: View {
     let viewModel: MainViewModel
     let coordinator: AppCoordinator
 
-    @State private var error: String?
+    @State private var error: GitFailure?
     @State private var isWorking = false
+    @State private var switchedBranch = false
     @AppStorage("applyStashAfterBranchSwitch") private var applyStashAfterSwitch = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ModalDescription(
-                title: "You have uncommitted changes",
-                description: "Choose how to handle your changes before switching to \(branch)."
+                title: switchedBranch ? "Branch Switched" : "You have uncommitted changes",
+                description: switchedBranch ? "Now on \(viewModel.currentBranch)." : "Choose how to handle your changes before switching to \(branch)."
             )
 
             if let error {
-                ErrorBannerView(message: error) {
+                ErrorBannerView(failure: error) {
                     self.error = nil
                 }
                 .padding(.top)
             }
 
-            Toggle("Apply stashed changes after switching", isOn: $applyStashAfterSwitch)
-                .toggleStyle(.checkbox)
-                .padding(.top, 16)
+            if !switchedBranch {
+                Toggle("Apply stashed changes after switching", isOn: $applyStashAfterSwitch)
+                    .toggleStyle(.checkbox)
+                    .padding(.top, 16)
+            }
 
             Divider()
                 .padding(.horizontal, -16)
                 .padding(.vertical)
 
             HStack {
-                BaseButton(title: "Cancel", keyboardShortcut: .cancelAction) {
+                BaseButton(title: switchedBranch ? "Close" : "Cancel", keyboardShortcut: .cancelAction) {
                     coordinator.dismissSheet()
                 }
                 .disabled(isWorking)
 
                 Spacer()
 
-                BaseButton(title: "Discard and Switch", textTint: .red) {
-                    switchBranch(stashingChanges: false)
-                }
-                .disabled(isWorking)
+                if !switchedBranch {
+                    BaseButton(title: "Discard and Switch", textTint: .red) {
+                        switchBranch(stashingChanges: false)
+                    }
+                    .disabled(isWorking)
 
-                ProminentBaseButton(title: "Stash and Switch") {
-                    switchBranch(stashingChanges: true)
+                    ProminentBaseButton(title: "Stash and Switch") {
+                        switchBranch(stashingChanges: true)
+                    }
+                    .disabled(isWorking)
                 }
-                .disabled(isWorking)
             }
         }
         .frame(width: 560)
@@ -56,6 +61,7 @@ struct BranchSwitchConfirmationModal: View {
     }
 
     private func switchBranch(stashingChanges: Bool) {
+        let previousBranch = viewModel.currentBranch
         error = nil
         isWorking = true
         Task {
@@ -69,7 +75,8 @@ struct BranchSwitchConfirmationModal: View {
                 )
                 coordinator.dismissSheet()
             } catch {
-                self.error = error.localizedDescription
+                switchedBranch = viewModel.currentBranch != previousBranch
+                self.error = GitFailure(error)
             }
         }
     }

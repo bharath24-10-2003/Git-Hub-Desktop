@@ -69,7 +69,7 @@ final class AppCoordinator {
     var activeSheet: AppSheet? = nil
     var repositoryToRemove: Repo?
     private(set) var creationRequest: WorkspaceCreationRequest?
-    var syncError: String?
+    var syncError: GitFailure?
     private(set) var failedPush: FailedPush?
     private var syncing = false
     private(set) var openingRepositoryOnGitHub = false
@@ -202,11 +202,11 @@ final class AppCoordinator {
                 guard viewModel.selectedRepo?.id == repo.id else { return }
                 guard let scheme = repository.url.scheme, ["https", "http"].contains(scheme),
                       NSWorkspace.shared.open(repository.url) else {
-                    syncError = "Couldn’t open the repository on GitHub."
+                    syncError = GitFailure("Couldn’t open the repository on GitHub.")
                     return
                 }
             } catch {
-                if viewModel.selectedRepo?.id == repo.id { syncError = error.localizedDescription }
+                if viewModel.selectedRepo?.id == repo.id { syncError = GitFailure(error) }
             }
         }
     }
@@ -250,7 +250,7 @@ final class AppCoordinator {
                 let needsConfirmation = try await viewModel.requestBranchSwitch(branch: branch, at: repo)
                 if needsConfirmation, viewModel.selectedRepo?.id == repo.id { presentBranchSwitch(branch: branch, for: repo) }
             } catch {
-                if viewModel.selectedRepo?.id == repo.id { syncError = error.localizedDescription }
+                if viewModel.selectedRepo?.id == repo.id { syncError = GitFailure(error) }
             }
         }
     }
@@ -262,8 +262,8 @@ final class AppCoordinator {
     func canSync(_ operation: RepositorySyncOperation) -> Bool {
         guard canReloadLocalRepository else { return false }
         switch operation {
-        case .pull: return viewModel.loadedRepositoryID == viewModel.selectedRepo?.id && !viewModel.currentBranch.isEmpty && viewModel.hasUpstream
-        case .push: return viewModel.loadedRepositoryID == viewModel.selectedRepo?.id && !viewModel.currentBranch.isEmpty
+        case .pull: return viewModel.loadedRepositoryID == viewModel.selectedRepo?.id && !viewModel.currentBranch.isEmpty && viewModel.hasUpstream == true
+        case .push: return viewModel.loadedRepositoryID == viewModel.selectedRepo?.id && !viewModel.currentBranch.isEmpty && viewModel.hasUpstream != nil
         case .fetch: return !viewModel.isBackgroundFetching
         }
     }
@@ -289,7 +289,6 @@ final class AppCoordinator {
         syncing = true
         syncError = nil
         failedPush = nil
-        viewModel.lastDetailedError = nil
 
         Task {
             defer { syncing = false }
@@ -307,7 +306,7 @@ final class AppCoordinator {
                 }
             } catch {
                 if viewModel.selectedRepo?.id == repo.id {
-                    syncError = error.localizedDescription
+                    syncError = GitFailure(error)
                 }
             }
         }
@@ -326,7 +325,7 @@ final class AppCoordinator {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard viewModel.selectedRepo?.id == repo.id else { return false }
         guard current == expectedBranch, viewModel.currentBranch == expectedBranch else {
-            syncError = "The current branch couldn’t be confirmed. Reload the repository and try again."
+            syncError = GitFailure("The current branch couldn’t be confirmed. Reload the repository and try again.")
             return false
         }
         return true

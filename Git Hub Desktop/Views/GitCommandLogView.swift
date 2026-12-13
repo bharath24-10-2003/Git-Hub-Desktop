@@ -43,13 +43,18 @@ struct GitCommandLogView: View {
             
             Divider()
             
+            if let failure = viewModel.failure {
+                ErrorBannerView(failure: failure)
+                    .padding()
+            }
+
             if selectedTab == 0 {
                 richLogView
             } else {
                 rawLogView
             }
             
-            if viewModel.hasFailed {
+            if viewModel.failure != nil {
                 Divider()
                 HStack {
                     Spacer()

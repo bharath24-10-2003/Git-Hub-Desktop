@@ -23,14 +23,18 @@ struct BodyView: View {
                 GitHubNotificationsView()
             case (.changes, let repo?):
                 ChangesView(repo: repo, viewModel: viewModel, coordinator: coordinator)
+                    .id(repo.id)
                     .reloadCommand(enabled: coordinator.canReloadLocalRepository, action: coordinator.reloadLocalRepository)
             case (.history, let repo?):
                 HistoryView(repo: repo, viewModel: viewModel, coordinator: coordinator)
+                    .id(repo.id)
             case (.branches, let repo?):
                 BranchesView(repo: repo, viewModel: viewModel, selectedSection: $section, coordinator: coordinator)
+                    .id(repo.id)
                     .reloadCommand(enabled: coordinator.canReloadLocalRepository, action: coordinator.reloadLocalRepository)
             case (.stashes, let repo?):
                 StashesView(repo: repo, viewModel: viewModel, coordinator: coordinator)
+                    .id(repo.id)
             case (.releases, let repo?):
                 GitHubReleasesView(repo: repo, coordinator: coordinator)
                     .id(repo.id)

@@ -15,13 +15,13 @@ struct CommitDiffDetailView: View {
     private enum DiffState {
         case pending
         case loaded(fileID: ChangedFile.ID, diff: FileDiff, previewURL: URL?)
-        case failed(fileID: ChangedFile.ID, message: String)
+        case failed(fileID: ChangedFile.ID, failure: GitFailure)
     }
 
     @State private var changedFiles: [ChangedFile] = []
     @State private var selectedFileID: ChangedFile.ID?
     @State private var isLoadingFiles = true
-    @State private var fileLoadError: String?
+    @State private var fileLoadError: GitFailure?
     @State private var diffState = DiffState.pending
     @FocusState private var isListFocused: Bool
 
@@ -119,22 +119,18 @@ struct CommitDiffDetailView: View {
         if isLoadingFiles {
             ProgressView("Loading Changed Files…")
         } else if let fileLoadError {
-            ContentUnavailableView(
-                "Couldn’t Load Changed Files",
-                systemImage: "exclamationmark.triangle",
-                description: Text(fileLoadError)
-            )
+            ErrorBannerView(failure: fileLoadError, recovery: ("Reload", true, reload))
+                .padding()
+                .frame(maxHeight: .infinity, alignment: .top)
         } else if let file = selectedFile {
             switch diffState {
             case .loaded(let fileID, let diff, let previewURL) where fileID == file.id:
                 DiffRendererView(diff: diff, file: file, previewURL: previewURL, presentation: .workspace)
                     .id(file.id)
-            case .failed(let fileID, let message) where fileID == file.id:
-                ContentUnavailableView(
-                    "Couldn’t Load Diff",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text(message)
-                )
+            case .failed(let fileID, let failure) where fileID == file.id:
+                ErrorBannerView(failure: failure, recovery: ("Reload", true, reload))
+                    .padding()
+                    .frame(maxHeight: .infinity, alignment: .top)
             default:
                 ProgressView("Loading Diff…")
             }
@@ -171,7 +167,7 @@ struct CommitDiffDetailView: View {
             isListFocused = !files.isEmpty
         } catch {
             guard !Task.isCancelled else { return }
-            fileLoadError = error.localizedDescription
+            fileLoadError = GitFailure(error)
         }
     }
 
@@ -201,7 +197,7 @@ struct CommitDiffDetailView: View {
             diffState = .loaded(fileID: file.id, diff: diff, previewURL: previewURL)
         } catch {
             guard !Task.isCancelled, selectedFileID == file.id else { return }
-            diffState = .failed(fileID: file.id, message: error.localizedDescription)
+            diffState = .failed(fileID: file.id, failure: GitFailure(error))
         }
     }
 

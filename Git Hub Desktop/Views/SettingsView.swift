@@ -62,10 +62,14 @@ struct GitConfigSettingsView: View {
     @State private var email: String = ""
     @State private var isSaving = false
     @State private var showSavedMessage = false
+    @State private var failure: GitFailure?
     let gitService = GitService()
     
     var body: some View {
         Form {
+            if let failure {
+                ErrorBannerView(failure: failure) { self.failure = nil }
+            }
             TextField("Global Username", text: $username)
             TextField("Global Email", text: $email)
             
@@ -85,20 +89,27 @@ struct GitConfigSettingsView: View {
         }
         .padding(30)
         .task {
-            username = await gitService.getGlobalConfig(key: "user.name") ?? ""
-            email = await gitService.getGlobalConfig(key: "user.email") ?? ""
+            do {
+                username = try await gitService.getGlobalConfig(key: "user.name") ?? ""
+                email = try await gitService.getGlobalConfig(key: "user.email") ?? ""
+            } catch {
+                failure = GitFailure(error)
+            }
         }
     }
     
     func saveConfig() {
         isSaving = true
         showSavedMessage = false
+        failure = nil
         Task {
-            try? await gitService.setGlobalConfig(key: "user.name", value: username)
-            try? await gitService.setGlobalConfig(key: "user.email", value: email)
-            isSaving = false
-            withAnimation {
-                showSavedMessage = true
+            defer { isSaving = false }
+            do {
+                try await gitService.setGlobalConfig(key: "user.name", value: username)
+                try await gitService.setGlobalConfig(key: "user.email", value: email)
+                withAnimation { showSavedMessage = true }
+            } catch {
+                failure = GitFailure(error)
             }
         }
     }

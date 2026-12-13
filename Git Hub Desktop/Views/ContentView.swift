@@ -93,6 +93,7 @@ struct ContentView: View {
         .dialogIcon(Image(.branch))
         .onChange(of: coordinator.viewModel.selectedRepo) {
             coordinator.clearFailedPush()
+            coordinator.syncError = nil
             coordinator.viewModel.historyBranch = nil
             coordinator.viewModel.activeSection = .changes
             coordinator.discardStaleCreationRequest()
@@ -114,7 +115,7 @@ struct ContentView: View {
               if let repo = coordinator.viewModel.selectedRepo {
                   Task {
                       await coordinator.viewModel.loadRepositoryData(for: repo)
-                      _ = await coordinator.viewModel.backgroundFetch(at: repo)
+                      await coordinator.viewModel.backgroundFetch(at: repo)
                   }
               }
           }
@@ -143,7 +144,7 @@ struct ContentView: View {
                 if let repo = coordinator.viewModel.selectedRepo {
                     Task {
                         await coordinator.viewModel.loadRepositoryData(for: repo)
-                        _ = await coordinator.viewModel.backgroundFetch(at: repo)
+                        await coordinator.viewModel.backgroundFetch(at: repo)
                     }
                 }
             }
@@ -152,7 +153,7 @@ struct ContentView: View {
             if scenePhase == .active, coordinator.canSync(.fetch) {
                 if let repo = coordinator.viewModel.selectedRepo {
                     Task {
-                        _ = await coordinator.viewModel.backgroundFetch(at: repo)
+                        await coordinator.viewModel.backgroundFetch(at: repo)
                     }
                 }
             }
@@ -185,10 +186,16 @@ struct RepositoryDetailLayout<Content: View>: View {
                     coordinator.clearFailedPush()
                 }
                 .padding(.bottom, 8)
-            } else if let message = coordinator.syncError {
-                ErrorBannerView(message: message, detailedError: viewModel.lastDetailedError) {
+            } else if let failure = coordinator.syncError {
+                ErrorBannerView(failure: failure) {
                     coordinator.syncError = nil
                 }
+                .padding(.bottom, 8)
+            }
+            if let failure = viewModel.repositoryFailure, viewModel.activeSection.requiresLocalRepository {
+                ErrorBannerView(failure: failure, recovery: (
+                    "Reload", coordinator.canReloadLocalRepository, coordinator.reloadLocalRepository
+                ))
                 .padding(.bottom, 8)
             }
 

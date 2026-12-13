@@ -15,7 +15,7 @@ struct CloneModal: View {
     
     @State private var url: String = ""
     @State private var path: String = ""
-    @State private var error: String?
+    @State private var error: GitFailure?
 
     init(viewModel: MainViewModel, coordinator: AppCoordinator, initialURL: String? = nil) {
         self.viewModel = viewModel
@@ -29,7 +29,7 @@ struct CloneModal: View {
             ModalDescription(title: "Clone Repository", description: "Enter the URL of the GitHub remote repository and the local path where you want to clone the repository.")
             
             if let error {
-                ErrorBannerView(message: error) {
+                ErrorBannerView(failure: error) {
                     self.error = nil
                 }
             }
@@ -82,13 +82,13 @@ struct CloneModal: View {
                         guard !source.isEmpty, !destination.isEmpty, !viewModel.isCloning else { return }
                         error = nil
                         Task {
-                            let result = await viewModel.cloneRepo(
-                                url: source, destinationPath: destination, useGitHubCLIAuthentication: initialURL != nil
-                            )
-                            if result?.isSuccess == true {
+                            do {
+                                try await viewModel.cloneRepo(
+                                    url: source, destinationPath: destination, useGitHubCLIAuthentication: initialURL != nil
+                                )
                                 coordinator.dismissSheet()
-                            } else {
-                                error = viewModel.errorMessage ?? "Couldn’t clone the repository."
+                            } catch {
+                                self.error = GitFailure(error)
                             }
                         }
                     }
@@ -107,7 +107,7 @@ struct StashModal: View {
     let viewModel: MainViewModel
     let repo: Repo
     
-    @State private var error: String?
+    @State private var error: GitFailure?
     @State private var stashMessage: String = ""
     
     let onDismiss: () -> Void
@@ -134,7 +134,7 @@ struct StashModal: View {
                 Spacer()
                 
                 if let error {
-                    ErrorBannerView(message: error)
+                    ErrorBannerView(failure: error)
                 }
                 
                 BaseButton(title: "Cancel", keyboardShortcut: .cancelAction) {
@@ -144,14 +144,10 @@ struct StashModal: View {
                 ProminentBaseButton(title: "Stash") {
                     Task {
                         do {
-                            let result = try await viewModel.stash(at: repo, message: stashMessage.isEmpty ? nil : stashMessage)
-                            if !result.isSuccess {
-                                self.error = result.error
-                            } else {
-                                onDismiss()
-                            }
+                            _ = try await viewModel.stash(at: repo, message: stashMessage.isEmpty ? nil : stashMessage)
+                            onDismiss()
                         } catch {
-                            self.error = error.localizedDescription
+                            self.error = GitFailure(error)
                         }
                     }
                 }
@@ -167,10 +163,15 @@ struct AddRepoModal: View {
     let coordinator: AppCoordinator
     
     @State private var path: String = ""
+    @State private var failure: GitFailure?
+    @State private var isAdding = false
     
     var body: some View {
         VStack (alignment:.leading) {
-            ModalDescription(title: "Add Local Repository", description: "Enter the local path of your repository to add it in GitHub.")
+            ModalDescription(title: "Add Local Repository", description: "Choose the folder of a local Git repository.")
+            if let failure {
+                ErrorBannerView(failure: failure) { self.failure = nil }
+            }
             
             Divider()
                 .padding(.horizontal, -16)
@@ -197,16 +198,29 @@ struct AddRepoModal: View {
                 BaseButton(title: "Close", keyboardShortcut: .cancelAction) {
                     coordinator.dismissSheet()
                 }
+                .disabled(isAdding)
                 ProminentBaseButton(title: "Add Repository") {
-                    guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                    viewModel.addExistingRepo(name: "", path: path)
-                    coordinator.dismissSheet()
+                    let target = path.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !target.isEmpty, !isAdding else { return }
+                    failure = nil
+                    isAdding = true
+                    Task {
+                        defer { isAdding = false }
+                        do {
+                            try await viewModel.addExistingRepo(path: target)
+                            coordinator.dismissSheet()
+                        } catch {
+                            failure = GitFailure(error)
+                        }
+                    }
                 }
+                .disabled(isAdding || path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(.top, 10)
         }
         .frame(width: 500)
         .padding()
+        .interactiveDismissDisabled(isAdding)
     }
 }
 
@@ -402,6 +416,16 @@ struct ErrorBannerView: View {
     }
 }
 
+extension ErrorBannerView {
+    init(
+        failure: GitFailure,
+        recovery: (title: String, enabled: Bool, perform: () -> Void)? = nil,
+        onDismiss: (() -> Void)? = nil
+    ) {
+        self.init(message: failure.message, detailedError: failure.result, recovery: recovery, onDismiss: onDismiss)
+    }
+}
+
 struct ErrorDetailSheet: View {
     let result: GitResult
     @Environment(\.dismiss) var dismiss
@@ -480,7 +504,7 @@ struct NewBranchModal: View {
     let coordinator: AppCoordinator
     
     @State private var branchName: String = ""
-    @State private var error: String?
+    @State private var error: GitFailure?
     
     var body: some View {
         let sourceBranch = viewModel.selectedBranchForAction ?? (viewModel.currentBranch.isEmpty ? repo.currentBranch : viewModel.currentBranch)
@@ -491,7 +515,7 @@ struct NewBranchModal: View {
             )
             
             if let error {
-                ErrorBannerView(message: error) {
+                ErrorBannerView(failure: error) {
                     self.error = nil
                 }
             }
@@ -523,7 +547,7 @@ struct NewBranchModal: View {
                             _ = try await viewModel.createBranch(name: branchName, from: sourceBranch, at: repo)
                             coordinator.dismissSheet()
                         } catch {
-                            self.error = error.localizedDescription
+                            self.error = GitFailure(error)
                         }
                     }
                 }
@@ -544,7 +568,7 @@ struct PullBranchModal: View {
     let viewModel: MainViewModel
     let coordinator: AppCoordinator
     
-    @State private var error: String?
+    @State private var error: GitFailure?
     
     var body: some View {
         let sourceBranch = viewModel.selectedBranchForAction ?? (viewModel.currentBranch.isEmpty ? repo.currentBranch : viewModel.currentBranch)
@@ -555,7 +579,7 @@ struct PullBranchModal: View {
             )
             
             if let error {
-                ErrorBannerView(message: error) {
+                ErrorBannerView(failure: error) {
                     self.error = nil
                 }
             }
@@ -578,7 +602,7 @@ struct PullBranchModal: View {
                             try await viewModel.rebaseBranch(name: sourceBranch, at: repo)
                             coordinator.dismissSheet()
                         } catch {
-                            self.error = error.localizedDescription
+                            self.error = GitFailure(error)
                         }
                     }
                 }
@@ -590,7 +614,7 @@ struct PullBranchModal: View {
                             try await viewModel.mergeBranch(name: sourceBranch, at: repo)
                             coordinator.dismissSheet()
                         } catch {
-                            self.error = error.localizedDescription
+                            self.error = GitFailure(error)
                         }
                     }
                 }
@@ -612,7 +636,7 @@ struct DeleteBranchModal: View {
     let coordinator: AppCoordinator
     @State private var isDeleting: Bool = false
     
-    @State private var error: String?
+    @State private var error: GitFailure?
     @State private var forceDelete: Bool = false
     
     var body: some View {
@@ -624,7 +648,7 @@ struct DeleteBranchModal: View {
             )
             
             if let error {
-                ErrorBannerView(message: error) {
+                ErrorBannerView(failure: error) {
                     self.error = nil
                 }
             }
@@ -655,7 +679,7 @@ struct DeleteBranchModal: View {
                             _ = try await viewModel.deleteBranch(branch: branchToDelete, force: forceDelete, isRemote: viewModel.isRemoteBranchAction, at: repo)
                             coordinator.dismissSheet()
                         } catch {
-                            self.error = error.localizedDescription
+                            self.error = GitFailure(error)
                         }
                         isDeleting = false
                     }
@@ -679,7 +703,7 @@ struct RenameBranchModal: View {
     let coordinator: AppCoordinator
     
     @State private var newBranchName: String = ""
-    @State private var error: String?
+    @State private var error: GitFailure?
     @State private var isRenaming = false
     
     var body: some View {
@@ -691,7 +715,7 @@ struct RenameBranchModal: View {
             )
             
             if let error {
-                ErrorBannerView(message: error, detailedError: viewModel.lastDetailedError) {
+                ErrorBannerView(failure: error) {
                     self.error = nil
                 }
             }
@@ -720,7 +744,7 @@ struct RenameBranchModal: View {
                             _ = try await viewModel.renameBranch(oldName: oldName, newName: name, isRemote: viewModel.isRemoteBranchAction, at: repo)
                             coordinator.dismissSheet()
                         } catch {
-                            self.error = error.localizedDescription
+                            self.error = GitFailure(error)
                         }
                     }
                 }
@@ -748,7 +772,7 @@ struct HistoryCherryPickModal: View {
     let coordinator: AppCoordinator
     
     @State private var cherryPickHash: String = ""
-    @State private var cherryPickError: String? = nil
+    @State private var cherryPickError: GitFailure? = nil
     
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -756,7 +780,7 @@ struct HistoryCherryPickModal: View {
                 .padding()
             
             if let cherryPickError {
-                ErrorBannerView(message: cherryPickError) {
+                ErrorBannerView(failure: cherryPickError) {
                     self.cherryPickError = nil
                 }
                 .padding(.horizontal)
@@ -778,7 +802,7 @@ struct HistoryCherryPickModal: View {
                             _ = try await viewModel.cherryPickCommit(cherryPickHash, at: repo)
                             coordinator.dismissSheet()
                         } catch {
-                            self.cherryPickError = error.localizedDescription
+                            self.cherryPickError = GitFailure(error)
                         }
                     }
                 }

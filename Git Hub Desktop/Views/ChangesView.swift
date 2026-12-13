@@ -21,7 +21,7 @@ struct ChangesView: View {
     @State private var commitMessage: String = ""
     @State private var commitMessageRequest: UUID?
     @State private var selectedFiles = Set<String>()
-    @State private var error: String?
+    @State private var error: GitFailure?
     @State private var stashMessage: String?
     @FocusState private var isListFocused: Bool
 
@@ -37,7 +37,7 @@ struct ChangesView: View {
             }
             if viewModel.isCherryPicking {
                 if let error {
-                    ErrorBannerView(message: error, detailedError: viewModel.lastDetailedError) {
+                    ErrorBannerView(failure: error) {
                         self.error = nil
                     }
                     .padding(.horizontal)
@@ -49,7 +49,7 @@ struct ChangesView: View {
             
             if viewModel.changedFiles.isEmpty {
                 if !viewModel.isCherryPicking, let error {
-                    ErrorBannerView(message: error, detailedError: viewModel.lastDetailedError) {
+                    ErrorBannerView(failure: error) {
                         self.error = nil
                     }
                     .padding(.horizontal)
@@ -59,7 +59,7 @@ struct ChangesView: View {
                 VStack {
                     commitSection
                     if !viewModel.isCherryPicking, let error {
-                        ErrorBannerView(message: error, detailedError: viewModel.lastDetailedError) {
+                        ErrorBannerView(failure: error) {
                             self.error = nil
                         }
                         .padding(.horizontal)
@@ -106,7 +106,7 @@ struct ChangesView: View {
                     do {
                         _ = try await viewModel.cherryPickAbort(at: repo)
                     } catch {
-                        self.error = error.localizedDescription
+                        self.error = GitFailure(error)
                     }
                 }
             }
@@ -116,7 +116,7 @@ struct ChangesView: View {
                     do {
                         _ = try await viewModel.cherryPickSkip(at: repo)
                     } catch {
-                        self.error = error.localizedDescription
+                        self.error = GitFailure(error)
                     }
                 }
             }
@@ -126,7 +126,7 @@ struct ChangesView: View {
                     do {
                         _ = try await viewModel.cherryPickContinue(at: repo)
                     } catch {
-                        self.error = error.localizedDescription
+                        self.error = GitFailure(error)
                     }
                 }
             }
@@ -271,7 +271,7 @@ struct ChangesView: View {
             commitMessage = message
         } catch {
             guard !Task.isCancelled, commitMessageRequest == request, viewModel.selectedRepo?.id == repo.id else { return }
-            self.error = error.localizedDescription
+            self.error = GitFailure(error)
         }
     }
 
@@ -285,11 +285,7 @@ struct ChangesView: View {
                 commitMessage = ""
                 selectedFiles.removeAll()
             } catch {
-                if error.localizedDescription.contains("Changes not staged for commit") {
-                    self.error = "Stage changes to commit."
-                } else {
-                    self.error = error.localizedDescription
-                }
+                self.error = GitFailure(error)
             }
         }
     }
@@ -312,7 +308,7 @@ struct ChangesView: View {
                             do {
                                 _ = try await viewModel.stageAll(at: repo)
                             } catch {
-                                self.error = error.localizedDescription
+                                self.error = GitFailure(error)
                             }
                         }
                     }
@@ -323,7 +319,7 @@ struct ChangesView: View {
                                 _ = try await viewModel.stageSelected(files: Array(selectedFiles), at: repo)
                                 selectedFiles.removeAll()
                             } catch {
-                                self.error = error.localizedDescription
+                                self.error = GitFailure(error)
                             }
                         }
                     }
@@ -335,7 +331,7 @@ struct ChangesView: View {
                                     _ = try await viewModel.unstageAll(at: repo)
                                     selectedFiles.removeAll()
                                 } catch {
-                                    self.error = error.localizedDescription
+                                    self.error = GitFailure(error)
                                 }
                             }
                         }
@@ -348,7 +344,7 @@ struct ChangesView: View {
                                     _ = try await viewModel.unstageSelected(files: Array(selectedFiles), at: repo)
                                     selectedFiles.removeAll()
                                 } catch {
-                                    self.error = error.localizedDescription
+                                    self.error = GitFailure(error)
                                 }
                             }
                         }
@@ -360,7 +356,7 @@ struct ChangesView: View {
                                 _ = try await viewModel.discardAllChanges(at: repo)
                                 selectedFiles.removeAll()
                             } catch {
-                                self.error = error.localizedDescription
+                                self.error = GitFailure(error)
                             }
                         }
                     }
@@ -406,7 +402,11 @@ struct ChangesView: View {
                         // Right: Diff View
                         VStack {
                             ZStack {
-                                if let diff = viewModel.currentDiff {
+                                if let failure = viewModel.diffFailure {
+                                    ErrorBannerView(failure: failure)
+                                        .padding()
+                                        .frame(maxHeight: .infinity, alignment: .top)
+                                } else if let diff = viewModel.currentDiff {
                                     DiffRendererView(
                                         diff: diff,
                                         file: selectedFile,
@@ -567,7 +567,7 @@ struct ChangedFileRowView: View {
     let repo: Repo
     let viewModel: MainViewModel
     @Binding var isMarkedForBatchAction: Bool
-    @Binding var error: String?
+    @Binding var error: GitFailure?
     
     var body: some View {
         HStack(spacing: 0) {
@@ -604,7 +604,7 @@ struct ChangedFileRowView: View {
                             do {
                                 _ = try await viewModel.unstage(file: file.path, at: repo)
                             } catch {
-                                self.error = error.localizedDescription
+                                self.error = GitFailure(error)
                             }
                         }
                     }
@@ -615,7 +615,7 @@ struct ChangedFileRowView: View {
                             do {
                                 _ = try await viewModel.stage(file: file.path, at: repo)
                             } catch {
-                                self.error = error.localizedDescription
+                                self.error = GitFailure(error)
                             }
                         }
                     }
@@ -628,7 +628,7 @@ struct ChangedFileRowView: View {
                         do {
                             _ = try await viewModel.discardChange(for: file, at: repo)
                         } catch {
-                            self.error = error.localizedDescription
+                            self.error = GitFailure(error)
                         }
                     }
                 }

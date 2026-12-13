@@ -18,7 +18,7 @@ struct BranchesView: View {
     @State var searchRemoteBranch: String = ""
     @State var searchTag: String = ""
     @State var selectedBranch: String? = nil
-    @State private var error: String?
+    @State private var error: GitFailure?
     
     var filteredLocalBranches: [String] {
         if searchLocalBranch.isEmpty {
@@ -61,7 +61,7 @@ struct BranchesView: View {
                                     selectedBranch = nil
                                 }
                             } catch {
-                                self.error = error.localizedDescription
+                                self.error = GitFailure(error)
                             }
                         }
                     }
@@ -79,7 +79,7 @@ struct BranchesView: View {
             }
             
             if let error {
-                ErrorBannerView(message: error, detailedError: viewModel.lastDetailedError) {
+                ErrorBannerView(failure: error) {
                     self.error = nil
                 }
                 .padding(.horizontal)

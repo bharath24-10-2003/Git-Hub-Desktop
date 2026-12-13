@@ -14,7 +14,7 @@ struct TopBar: View {
     let viewModel: MainViewModel
     let coordinator: AppCoordinator
     
-    @State private var error: String?
+    @State private var showingBackgroundFetchFailure = false
 
     var body: some View {
         if let repo = repo {
@@ -42,7 +42,9 @@ struct TopBar: View {
                     } label: {
                         HStack {
                             Image(systemName: "arrow.trianglehead.branch")
-                            Text(viewModel.currentBranch.isEmpty ? repo.currentBranch : viewModel.currentBranch)
+                            Text(viewModel.loadedRepositoryID == repo.id
+                                ? (viewModel.currentBranch.isEmpty ? "Detached HEAD" : viewModel.currentBranch)
+                                : repo.currentBranch)
                                 .appFont(.subheadline)
                         }
                     }
@@ -61,13 +63,16 @@ struct TopBar: View {
                         if viewModel.isBackgroundFetching || coordinator.reloadingLocalRepository {
                             ProgressView()
                                 .controlSize(.small)
-                        } else if viewModel.lastFetchError != nil {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                                .onTapGesture {
-                                    viewModel.lastDetailedError = viewModel.lastFetchError
-                                    self.error = "Background fetch failed."
-                                }
+                        } else if viewModel.lastFetchFailure != nil {
+                            Button {
+                                showingBackgroundFetchFailure = true
+                            } label: {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Background fetch failed")
+                            .accessibilityLabel("Background fetch error")
                         }
                         
                         BaseButton(title: "Fetch", image: Image(systemName: "arrow.trianglehead.2.clockwise.rotate.90"),imageSize: CGSize(width: 19, height: 16)) {
@@ -76,21 +81,25 @@ struct TopBar: View {
                         .disabled(!coordinator.canSync(.fetch))
                     }
                     
-                    BaseButton(title: "Pull" + (viewModel.behindCommits > 0 ? " ↓\(viewModel.behindCommits)" : ""), image: Image(.pull)) {
+                    BaseButton(title: "Pull" + (viewModel.behindCommits.flatMap { $0 > 0 ? " ↓\($0)" : nil } ?? ""), image: Image(.pull)) {
                         coordinator.sync(.pull)
                     }
                     .disabled(!coordinator.canSync(.pull))
-                    ProminentBaseButton(title: (!viewModel.hasUpstream ? "Publish branch" : "Push") + (viewModel.unPushedCommits != 0 ? " (\(viewModel.unPushedCommits))" : ""), image: Image(.push), keyboardShortcut: nil) {
+                    ProminentBaseButton(title: (viewModel.hasUpstream == false ? "Publish branch" : "Push") + (viewModel.unPushedCommits.flatMap { $0 > 0 ? " (\($0))" : nil } ?? ""), image: Image(.push), keyboardShortcut: nil) {
                         coordinator.sync(.push)
                     }
                     .disabled(!coordinator.canSync(.push))
                 }
                 
-                if let error {
-                    ErrorBannerView(message: error, detailedError: viewModel.lastDetailedError) {
-                        self.error = nil
+                if showingBackgroundFetchFailure, let failure = viewModel.lastFetchFailure {
+                    ErrorBannerView(failure: failure) {
+                        showingBackgroundFetchFailure = false
                     }
                 }
+            }
+            .onChange(of: repo.id) { showingBackgroundFetchFailure = false }
+            .onChange(of: viewModel.lastFetchFailure == nil) { _, cleared in
+                if cleared { showingBackgroundFetchFailure = false }
             }
         } else {
             HStack (alignment: .center){

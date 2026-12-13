@@ -13,7 +13,7 @@ struct StashesView: View {
     let viewModel: MainViewModel
     let coordinator: AppCoordinator
     
-    @State var error: String? = nil
+    @State var error: GitFailure? = nil
     @State private var selectedStash: GitStash?
     
     var body: some View {
@@ -24,7 +24,7 @@ struct StashesView: View {
                 }
 
                 if let error {
-                    ErrorBannerView(message: error) {
+                    ErrorBannerView(failure: error) {
                         self.error = nil
                     }
                     .padding(.horizontal)
@@ -35,36 +35,30 @@ struct StashesView: View {
                         LazyVStack(spacing: 0) {
                             ForEach(viewModel.stashes) { stash in
                                 SingleStashView(stash: stash, applyStash: {
+                                    error = nil
                                     Task {
                                         do {
-                                            let result = try await viewModel.applyStash(at: repo, id: stash.id)
-                                            if !result.isSuccess {
-                                                self.error = result.error
-                                            }
+                                            _ = try await viewModel.applyStash(at: repo, id: stash.id)
                                         } catch {
-                                            self.error = error.localizedDescription
+                                            self.error = GitFailure(error)
                                         }
                                     }
                                 }, popStash: {
+                                    error = nil
                                     Task {
                                         do {
-                                            let result = try await viewModel.popStash(at: repo, id: stash.id)
-                                            if !result.isSuccess {
-                                                self.error = result.error
-                                            }
+                                            _ = try await viewModel.popStash(at: repo, id: stash.id)
                                         } catch {
-                                            self.error = error.localizedDescription
+                                            self.error = GitFailure(error)
                                         }
                                     }
                                 }, deleteStash: {
+                                    error = nil
                                     Task {
                                         do {
-                                            let result = try await viewModel.dropStash(at: repo, id: stash.id)
-                                            if !result.isSuccess {
-                                                self.error = result.error
-                                            }
+                                            _ = try await viewModel.dropStash(at: repo, id: stash.id)
                                         } catch {
-                                            self.error = error.localizedDescription
+                                            self.error = GitFailure(error)
                                         }
                                     }
                                 })
@@ -133,7 +127,6 @@ struct SingleStashView: View {
 
     let stash: GitStash
 
-    @State private var stashError: String?
     @State var applyStash: () -> Void
     @State var popStash: () -> Void
     @State var deleteStash: () -> Void
@@ -175,7 +168,6 @@ struct SingleStashView: View {
                 HStack(spacing: 8) {
 
                     Button {
-                        stashError = nil
                         pendingAction = .apply
                         showAlert = true
                     } label: {
@@ -186,7 +178,6 @@ struct SingleStashView: View {
                     .buttonStyle(.borderedProminent)
 
                     Button {
-                        stashError = nil
                         pendingAction = .pop
                         showAlert = true
                     } label: {
@@ -197,7 +188,6 @@ struct SingleStashView: View {
                     .buttonStyle(.bordered)
                     
                     Button {
-                        stashError = nil
                         pendingAction = .delete
                         showAlert = true
                     } label: {
@@ -212,13 +202,6 @@ struct SingleStashView: View {
             .padding(.horizontal)
             .padding(.vertical, 8)
 
-            if let stashError {
-                ErrorBannerView(message: stashError) {
-                    self.stashError = nil
-                }
-                .padding(.horizontal)
-                .padding(.bottom, 4)
-            }
         }
         .overlay {
             RoundedRectangle(cornerRadius: 20)

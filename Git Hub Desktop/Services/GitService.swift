@@ -12,25 +12,20 @@ nonisolated struct GitResult {
     var isSuccess: Bool {
         return exitCode == 0
     }
+
+    func checkSuccess() throws {
+        if !isSuccess { throw GitFailure(self) }
+    }
 }
 
 // MARK: - Errors
 
 enum GitError: Error, LocalizedError {
-    case invalidRepository
     case executionFailed(String)
-    case detailedError(GitResult)
-    
+
     var errorDescription: String? {
         switch self {
-        case .invalidRepository:
-            return "Invalid Git repository path."
-        case .executionFailed(let message):
-            return message
-        case .detailedError(let result):
-            if !result.error.isEmpty { return result.error }
-            if !result.output.isEmpty { return result.output }
-            return "Git command failed."
+        case .executionFailed(let message): message
         }
     }
 }
@@ -59,7 +54,8 @@ nonisolated final class GitService {
             }
         }
 
-        let hideCredentials = ["push", "fetch", "ls-remote"].contains(args.first ?? "")
+        let hideCredentials = ["push", "pull", "fetch", "clone", "ls-remote"].contains(args.first ?? "")
+            || (args.first == "-c" && args.contains("clone"))
         let command = "git " + finalArgs.joined(separator: " ")
         let displayCommand = hideCredentials ? Self.redactingRemoteCredentials(in: command) : command
         print("GitService: Running '\(displayCommand)' at path: '\(repoPath ?? "default")'")
@@ -226,19 +222,20 @@ nonisolated final class GitService {
 extension GitService {
     
     // Global Config
-    func getGlobalConfig(key: String) async -> String? {
-        let result = try? await run(["config", "--global", key])
-        if let output = result?.output, !output.isEmpty, result?.isSuccess == true {
-            return output
-        }
-        return nil
+    func getGlobalConfig(key: String) async throws -> String? {
+        let result = try await run(["config", "--global", "--get", key])
+        if result.exitCode == 1, result.error.isEmpty { return nil }
+        try result.checkSuccess()
+        return result.output
     }
     
     func setGlobalConfig(key: String, value: String) async throws {
         if value.isEmpty {
-            try await run(["config", "--global", "--unset", key])
+            let result = try await run(["config", "--global", "--unset-all", key])
+            if result.exitCode != 5 || !result.error.isEmpty { try result.checkSuccess() }
         } else {
-            try await run(["config", "--global", key, value])
+            let result = try await run(["config", "--global", key, value])
+            try result.checkSuccess()
         }
     }
     
@@ -250,7 +247,9 @@ extension GitService {
         
         let inputString = "protocol=https\nhost=github.com\nusername=\(username)\npassword=\(token)\n\n"
         if let data = inputString.data(using: .utf8) {
-            return try await run(["credential", "approve"], stdin: data)
+            let result = try await run(["credential", "approve"], stdin: data)
+            try result.checkSuccess()
+            return result
         }
         throw GitError.executionFailed("Failed to encode credentials")
     }
@@ -272,9 +271,19 @@ extension GitService {
     }
     
     // Status
+    func worktreeRoot(at path: String) async throws -> String {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw GitFailure("Git couldn’t find the repository folder. Check its path or choose it again.")
+        }
+        let result = try await run(["rev-parse", "--show-toplevel"], at: path)
+        try result.checkSuccess()
+        return result.output
+    }
+
     func status(at repo: String) async throws -> [ChangedFile] {
         let result = try await run(["status", "--porcelain", "-z", "--untracked-files=all"], at: repo)
-        guard result.isSuccess else { throw GitError.detailedError(result) }
+        try result.checkSuccess()
         return parseStatus(result.output)
     }
     
@@ -286,7 +295,7 @@ extension GitService {
     
     @discardableResult
     func add(file: String, at repo: String) async throws -> GitResult {
-        try await run(["add", file], at: repo)
+        try await run(["add", "--", ":(literal)\(file)"], at: repo)
     }
     
     // Commit
@@ -338,36 +347,48 @@ extension GitService {
             "--pretty=format:%H|%h|%an <%ae>|%ad|%s",
             "--date=format:%a %b %d %H:%M:%S %Y %z"
         ]
-        if let branch = branch {
-            args.append(branch)
-        }
+        if let branch, !branch.isEmpty { args.append(branch) }
+        args.append("--")
         let result = try await run(args, at: repo)
+        if !result.isSuccess, try await isUnbornBranch(branch, at: repo) { return [] }
+        try result.checkSuccess()
         return parseLog(result.output)
     }
-    
-    func hasUpstream(branch: String, at repo: String) async -> Bool {
-        let result = try? await run(["rev-parse", "--abbrev-ref", "\(branch)@{u}"], at: repo)
-        return result?.isSuccess == true
+
+    func hasUpstream(branch: String, at repo: String) async throws -> Bool {
+        guard !branch.isEmpty else { return false }
+        let ref = "refs/heads/\(branch)"
+        let result = try await run(["for-each-ref", "--format=%(refname)%09%(upstream)", ref], at: repo)
+        try result.checkSuccess()
+        return result.output.split(separator: "\n").contains { $0.hasPrefix("\(ref)\t") && $0.count > ref.count + 1 }
     }
 
-    func getBehindCommits(branch: String, at repo: String) async -> Int {
-        let result = try? await run(["rev-list", "--count", "\(branch)..@{u}"], at: repo)
-        guard let output = result?.output, result?.isSuccess == true else {
-            return 0
+    func getBehindCommits(branch: String, at repo: String) async throws -> Int {
+        let result = try await run(["rev-list", "--count", "\(branch)@{upstream}", "^refs/heads/\(branch)", "--"], at: repo)
+        try result.checkSuccess()
+        guard let count = Int(result.output) else {
+            throw GitFailure(result, message: "Git couldn’t report the number of commits on the upstream branch.")
         }
-        return Int(output.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        return count
     }
 
-    // Get unpushed commits
-    func getUnpushedCommits(branch: String, at repo: String) async -> Set<String> {
-        let result = try? await run(["log", branch, "--not", "--remotes", "--format=%H"], at: repo)
-        guard let output = result?.output, result?.isSuccess == true else {
-            return []
-        }
-        let hashes = output.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        return Set(hashes)
+    func getUnpushedCommits(branch: String, at repo: String) async throws -> Set<String> {
+        let ref = branch.isEmpty ? "HEAD" : branch
+        let result = try await run(["log", "--format=%H", ref, "--not", "--remotes", "--"], at: repo)
+        if !result.isSuccess, try await isUnbornBranch(branch, at: repo) { return [] }
+        try result.checkSuccess()
+        return Set(result.output.split(separator: "\n").map(String.init))
     }
-    
+
+    private func isUnbornBranch(_ branch: String?, at repo: String) async throws -> Bool {
+        let state = try await run(["status", "--porcelain=v2", "--branch", "--untracked-files=no"], at: repo)
+        try state.checkSuccess()
+        let lines = state.output.split(separator: "\n")
+        guard lines.contains("# branch.oid (initial)") else { return false }
+        guard let branch, !branch.isEmpty, branch != "HEAD" else { return true }
+        return lines.contains("# branch.head \(branch)"[...])
+    }
+
     // Commit Diff Files
     func getCommitFiles(hash: String, at repo: String) async throws -> [ChangedFile] {
         let args: [String]
@@ -377,9 +398,7 @@ extension GitService {
             args = ["diff-tree", "--no-commit-id", "--name-status", "-r", hash]
         }
         let result = try await run(args, at: repo)
-        if !result.isSuccess && result.output.isEmpty {
-            throw GitError.detailedError(result)
-        }
+        try result.checkSuccess()
         return parseCommitFiles(result.output)
     }
     
@@ -392,9 +411,7 @@ extension GitService {
             args = ["show", "--format=", hash, "--", file]
         }
         let result = try await run(args, at: repo)
-        if !result.isSuccess && result.output.isEmpty {
-            throw GitError.detailedError(result)
-        }
+        try result.checkSuccess()
         return parseDiff(result.output)
     }
 
@@ -454,7 +471,7 @@ extension GitService {
             "--ignore-submodules=none", "--submodule=short", "--stat=100,70,12",
             "--compact-summary", "--patch", "--unified=1", "--"
         ], at: repo)
-        guard result.isSuccess else { throw GitError.detailedError(result) }
+        try result.checkSuccess()
         return result.output
     }
 
@@ -463,13 +480,10 @@ extension GitService {
         if isStaged {
             args.append("--cached")
         }
-        args.append(file)
+        args += ["--", ":(literal)\(file)"]
         let result = try await run(args, at: repo)
         
-        // If there's an error and no output, throw it
-        if !result.isSuccess && result.output.isEmpty {
-            throw GitError.detailedError(result)
-        }
+        try result.checkSuccess()
         
         return parseDiff(result.output)
     }
@@ -608,22 +622,25 @@ extension GitService {
     
     func getCurrentBranch(at repo: String) async throws -> String {
         let result = try await run(["branch", "--show-current"], at: repo)
-        guard result.isSuccess else { throw GitError.detailedError(result) }
+        try result.checkSuccess()
         return result.output
     }
 
     func getLocalBranches(at repo: String) async throws -> [String] {
         let result = try await run(["branch", "-l"], at: repo)
+        try result.checkSuccess()
         return result.output.split(separator: "\n").map(String.init)
     }
 
     func getRecentLocalBranches(at repo: String) async throws -> [String] {
         let result = try await run(["branch", "--sort=-committerdate", "-l"], at: repo)
+        try result.checkSuccess()
         return result.output.split(separator: "\n").map(String.init)
     }
     
     func getRemoteBranches(at repo: String) async throws -> [String] {
         let result = try await run(["branch", "-r"], at: repo)
+        try result.checkSuccess()
         return result.output.split(separator: "\n")
             .map(String.init)
             .filter { !$0.contains("->") }
@@ -703,11 +720,18 @@ extension GitService {
 
     func showStashList(at repo: String) async throws -> [GitStash] {
         let result = try await run(["stash", "list"], at: repo)
+        try result.checkSuccess()
         
         let results = result.output
             .split(separator: "\n")
             .compactMap { parseStash(String($0)) }
         return results
+    }
+
+    func latestStashCommit(at repo: String) async throws -> String? {
+        let result = try await run(["for-each-ref", "--format=%(objectname)", "refs/stash"], at: repo)
+        try result.checkSuccess()
+        return result.output.isEmpty ? nil : result.output
     }
 
     private func parseStash(_ line: String) -> GitStash? {
@@ -750,6 +774,7 @@ extension GitService {
     
     func listTags(at repo: String) async throws -> [String] {
         let result = try await run(["tag"], at: repo)
+        try result.checkSuccess()
         return result.output.components(separatedBy: "\n")
     }
     
@@ -884,8 +909,13 @@ extension GitService {
     // MARK: - Discard and Unstage
     
     @discardableResult
-    func restoreStaged(file: String, at repo: String) async throws -> GitResult {
-        try await run(["restore", "--staged", file], at: repo)
+    func restoreStaged(file: String? = nil, at repo: String) async throws -> GitResult {
+        let pathspec = file.map { ":(literal)\($0)" } ?? "."
+        let result = try await run(["restore", "--staged", "--", pathspec], at: repo)
+        if !result.isSuccess, try await isUnbornBranch(nil, at: repo) {
+            return try await run(["rm", "--cached", "-r", "--", pathspec], at: repo)
+        }
+        return result
     }
     
     @discardableResult

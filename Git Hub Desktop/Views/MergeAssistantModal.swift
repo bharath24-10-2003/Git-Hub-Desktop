@@ -14,7 +14,7 @@ struct MergeAssistantModal: View {
     
     @State private var selectedFile: ChangedFile? = nil
     @State private var editedMessage: String = ""
-    @State private var error: String? = nil
+    @State private var error: GitFailure? = nil
 
     private var modalSize: CGSize {
         let screenSize = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1280, height: 800)
@@ -54,9 +54,10 @@ struct MergeAssistantModal: View {
             
             Divider()
             
-            if let error {
-                ErrorBannerView(message: error) {
-                    self.error = nil
+            if let failure = error ?? viewModel.assistantFailure {
+                ErrorBannerView(failure: failure) {
+                    error = nil
+                    viewModel.assistantFailure = nil
                 }
                 .padding()
             }
@@ -272,7 +273,7 @@ struct MergeAssistantModal: View {
                                 _ = try await viewModel.stage(file: file.path, at: repo)
                                 selectedFile = viewModel.changedFiles.first(where: { $0.id == file.id })
                             } catch {
-                                self.error = error.localizedDescription
+                                self.error = GitFailure(error)
                             }
                         }
                     }

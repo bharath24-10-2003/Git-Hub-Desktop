@@ -107,8 +107,8 @@ struct HistoryCommitView: View {
     let commit: Commit
     let repo: Repo
     let viewModel: MainViewModel
-    @State private var revertError: String?
-    @State private var resetError: String?
+    @State private var revertError: GitFailure?
+    @State private var resetError: GitFailure?
     @State private var showResetModal: Bool = false
     
     var body: some View {
@@ -183,7 +183,7 @@ struct HistoryCommitView: View {
                         do {
                             try await viewModel.revertCommit(commit.id, at: repo)
                         } catch {
-                            self.revertError = error.localizedDescription
+                            self.revertError = GitFailure(error)
                         }
                     }
                 } label: {
@@ -197,14 +197,14 @@ struct HistoryCommitView: View {
             .padding(.vertical, 8)
             
             if let revertError {
-                ErrorBannerView(message: revertError) {
+                ErrorBannerView(failure: revertError) {
                     self.revertError = nil
                 }
                 .padding(.horizontal)
                 .padding(.bottom, 4)
             }
             if let resetError {
-                ErrorBannerView(message: resetError) {
+                ErrorBannerView(failure: resetError) {
                     self.resetError = nil
                 }
                 .padding(.horizontal)
@@ -243,7 +243,7 @@ struct HistoryCommitView: View {
                             try await viewModel.resetCommit(commit.id, hard: false, at: repo)
                             showResetModal = false
                         } catch {
-                            self.resetError = error.localizedDescription
+                            self.resetError = GitFailure(error)
                             showResetModal = false
                         }
                     }
@@ -256,7 +256,7 @@ struct HistoryCommitView: View {
                             try await viewModel.resetCommit(commit.id, hard: true, at: repo)
                             showResetModal = false
                         } catch {
-                            self.resetError = error.localizedDescription
+                            self.resetError = GitFailure(error)
                             showResetModal = false
                         }
                     }
